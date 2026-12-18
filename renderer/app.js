@@ -2754,6 +2754,264 @@ function levelName() {
   return '正在起步';
 }
 
+let settingsBaseline = null;
+let settingsConnectionBaseline = '';
+let settingsLoadToken = 0;
+let settingsLoading = false;
+let settingsOperationBusy = false;
+let settingsSyncBusy = false;
+let selectedB2RemoteVersionId = '';
+let selectedB2RemoteVersionsSignature = '';
+
+function isMobileSettings() {
+  return window.englishAnki.platform === 'mobile' || document.body.classList.contains('mobile-app') || !!window.Capacitor;
+}
+
+function settingsValues() {
+  return Object.fromEntries($$('#settingsModal input, #settingsModal select').filter(input => !['cloudSyncPasswordInput', 'b2ApplicationKeyInput', 'b2RemoteVersionInput'].includes(input.id)).map(input => [input.id, input.type === 'checkbox' ? input.checked : input.value]));
+}
+
+function settingsDirty() {
+  return !!settingsBaseline && (JSON.stringify(settingsValues()) !== JSON.stringify(settingsBaseline) || !!$('#cloudSyncPasswordInput').value || !!$('#b2ApplicationKeyInput').value);
+}
+
+function updateSettingsDirty() {
+  $('#settingsSaveStatus').textContent = settingsLoading ? '正在读取…' : settingsDirty() ? '有未保存更改' : '';
+}
+
+function rememberSettingsFields(ids) {
+  if (!settingsBaseline) return;
+  const values = settingsValues();
+  ids.forEach(id => { settingsBaseline[id] = values[id]; });
+  updateSettingsDirty();
+}
+
+function selectSettingsCategory(category, focus = true) {
+  const panel = $(`[data-settings-panel="${category}"]`);
+  if (!panel) return;
+  $$('[data-settings-panel]').forEach(item => { item.hidden = item !== panel; });
+  $$('[data-settings-category]').forEach(button => {
+    if (button.dataset.settingsCategory === category) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
+  $('#settingsModal').classList.add('settings-detail');
+  $('#settingsContent').scrollTop = 0;
+  if (focus) panel.querySelector('h3')?.focus({ preventScroll: true });
+}
+
+function handleSettingsBack() {
+  const modal = $('#settingsModal');
+  if (!modal?.classList.contains('open')) return false;
+  const compact = isMobileSettings() && !window.matchMedia('(min-width: 760px) and (orientation: landscape)').matches;
+  if (compact && modal.classList.contains('settings-detail')) {
+    modal.classList.remove('settings-detail');
+    $('[data-settings-category][aria-current="page"]')?.focus();
+  } else closeModals();
+  return true;
+}
+
+function syncConnectionSignature() {
+  const provider = $('#cloudSyncProviderInput').value;
+  const fields = provider === 'b2'
+    ? ['b2BucketIdInput', 'b2KeyIdInput', 'b2PrefixInput'].map(id => $(`#${id}`).value)
+    : ['cloudSyncEndpointInput', 'cloudSyncUsernameInput'].map(id => $(`#${id}`).value);
+  return JSON.stringify([provider, ...fields, !!(provider === 'b2' ? $('#b2ApplicationKeyInput').value : $('#cloudSyncPasswordInput').value)]);
+}
+
+function updateSyncProviderFields() {
+  const mobile = isMobileSettings();
+  const provider = $('#cloudSyncProviderInput');
+  const folder = provider.querySelector('option[value="folder"]');
+  if (folder) { folder.hidden = mobile; folder.disabled = mobile; }
+  if (mobile && provider.value === 'folder') provider.value = 'webdav';
+  $('#webdavConnectionFields').hidden = provider.value !== 'webdav';
+  $('#b2ConnectionFields').hidden = provider.value !== 'b2';
+  $('#syncFolderActions').hidden = mobile || provider.value !== 'folder';
+  $('#backupDirectoryActions').hidden = mobile;
+}
+
+function readSyncConnection() {
+  const provider = $('#cloudSyncProviderInput').value;
+  if (isMobileSettings() && provider === 'folder') throw Error('移动端仅支持 WebDAV 或 Backblaze B2 同步');
+  if (provider === 'b2') {
+    const config = {
+      provider,
+      bucketId: $('#b2BucketIdInput').value.trim(),
+      keyId: $('#b2KeyIdInput').value.trim(),
+      prefix: $('#b2PrefixInput').value.trim()
+    };
+    if (!config.bucketId) throw Error('请填写 Backblaze B2 Bucket ID');
+    if (!config.keyId) throw Error('请填写 Backblaze B2 Key ID');
+    const applicationKey = $('#b2ApplicationKeyInput').value;
+    if (applicationKey !== '') config.password = applicationKey;
+    return config;
+  }
+  const config = { provider, endpoint: $('#cloudSyncEndpointInput').value.trim(), username: $('#cloudSyncUsernameInput').value.trim() };
+  if (!['folder', 'webdav'].includes(provider)) throw Error('请选择有效的传输模式');
+  if (provider === 'webdav') {
+    let url;
+    try { url = new URL(config.endpoint); } catch { throw Error('请填写完整的 WebDAV HTTPS 地址'); }
+    if (url.protocol !== 'https:' || url.username || url.password) throw Error('WebDAV 地址必须使用 HTTPS，且不能在地址中包含账号密码');
+    if (!config.username) throw Error('请填写 WebDAV 账号');
+  }
+  const password = $('#cloudSyncPasswordInput').value;
+  if (password !== '') config.password = password;
+  return config;
+}
+
+async function saveSyncConnection() {
+  try {
+    const config = readSyncConnection();
+    if (!window.englishAnki.configureSync) throw Error('当前版本尚不支持配置同步连接');
+    const status = await window.englishAnki.configureSync(config);
+    if (status?.ok === false) throw Error(status.error || '连接配置保存失败');
+    await renderSyncStatus(status);
+    settingsConnectionBaseline = syncConnectionSignature();
+    rememberSettingsFields(['cloudSyncProviderInput', 'cloudSyncEndpointInput', 'cloudSyncUsernameInput', 'b2BucketIdInput', 'b2KeyIdInput', 'b2PrefixInput']);
+    $('#syncConnectionFeedback').textContent = '传输连接已保存，尚不代表数据已同步。请在下方执行同步。';
+    return status;
+  } finally {
+    $('#cloudSyncPasswordInput').value = '';
+    $('#b2ApplicationKeyInput').value = '';
+    updateSettingsDirty();
+  }
+}
+
+async function testSettingsSyncConnection() {
+  if (settingsOperationBusy || settingsSyncBusy || settingsLoading) return;
+  settingsOperationBusy = true;
+  $('#testSyncConnectionBtn').disabled = true;
+  $('#saveSettingsBtn').disabled = true;
+    $('.settings-body').inert = true;
+  $('#syncConnectionFeedback').textContent = '正在测试传输连接…';
+  try {
+    const config = readSyncConnection();
+    if (!window.englishAnki.testSyncConnection) throw Error('当前版本尚不支持连接测试');
+    const result = await window.englishAnki.testSyncConnection(config);
+    $('#syncConnectionFeedback').textContent = result?.ok
+      ? config.provider === 'b2' ? 'B2 授权有效，已列出版本并获取上传地址；未上传学习数据。' : '传输连接可用，但尚未保存或同步学习记录。若刚输入过密码，请重新填写后保存连接。'
+      : `连接测试失败：${result?.error || '请检查连接信息与密钥'}`;
+  } catch (error) {
+    $('#syncConnectionFeedback').textContent = `连接测试失败：${error.message}`;
+  } finally {
+    $('#cloudSyncPasswordInput').value = '';
+    $('#b2ApplicationKeyInput').value = '';
+    settingsOperationBusy = false;
+    $('#testSyncConnectionBtn').disabled = false;
+    $('#saveSettingsBtn').disabled = false;
+    $('.settings-body').inert = false;
+    updateSettingsDirty();
+  }
+}
+
+async function flushStateBeforeSync() {
+  clearTimeout(saveTimer);
+  const saved = await window.englishAnki.saveData(state);
+  if (saved === false) throw Error('本机学习数据保存失败，已取消同步');
+}
+
+function b2RemoteVersionsSignature(versions) {
+  return JSON.stringify((versions || []).map(version => [version.id, version.checksum]));
+}
+
+function updateB2RemoteVersionSelector(status) {
+  const selector = $('#b2RemoteVersionInput');
+  const isB2 = status.provider === 'b2' || Array.isArray(status.remoteVersions);
+  if (!isB2) {
+    selectedB2RemoteVersionId = '';
+    selectedB2RemoteVersionsSignature = '';
+    if (selector) { $('#b2RemoteVersionFields').hidden = true; $('#b2SyncConflictCopy').hidden = true; $('#syncConflictCopy').hidden = false; }
+    return;
+  }
+  const versions = Array.isArray(status.remoteVersions) ? status.remoteVersions : [];
+  const signature = b2RemoteVersionsSignature(versions);
+  if (signature !== selectedB2RemoteVersionsSignature) selectedB2RemoteVersionId = '';
+  selectedB2RemoteVersionsSignature = signature;
+  if (!selector) return;
+  const multiple = status.remoteConflict === true && versions.length > 1;
+  $('#b2RemoteVersionFields').hidden = !multiple;
+  $('#b2SyncConflictCopy').hidden = false;
+  $('#syncConflictCopy').hidden = true;
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = '请选择一个云端版本';
+  const options = versions.map((version, index) => {
+    const option = document.createElement('option');
+    option.value = String(version.id ?? '');
+    const date = version.modifiedAt ? new Date(version.modifiedAt) : null;
+    const when = date && !Number.isNaN(date.getTime()) ? date.toLocaleString('zh-CN') : `分支 ${index + 1}`;
+    const summary = version.meta ? syncMetaSummary(version.meta) : '进度详情不可用';
+    option.textContent = `${when} · ${summary} · ${String(version.id ?? version.checksum ?? '')}`;
+    return option;
+  });
+  selector.replaceChildren(placeholder, ...options);
+  selector.value = versions.some(version => String(version.id ?? '') === selectedB2RemoteVersionId) ? selectedB2RemoteVersionId : '';
+  if (!selector.value) selectedB2RemoteVersionId = '';
+}
+
+function resolveSettingsSyncConflict() {
+  $('#syncConflictPanel').hidden = false;
+  $('#syncKeepLocalBtn').focus();
+  toast('检测到同步冲突，请明确选择保留本机或云端，也可以暂不同步');
+}
+
+async function runSettingsSync(mode) {
+  if (settingsSyncBusy || settingsOperationBusy || settingsLoading) return;
+  settingsSyncBusy = true;
+  $('#saveSettingsBtn').disabled = true;
+    $('.settings-body').inert = true;
+  try {
+    // 保留 updatedAt：这里是刷盘，不是产生新的学习进度。
+    await flushStateBeforeSync();
+    const status = await window.englishAnki.syncStatus();
+    if (mode === 'auto' && status.state === 'conflict') {
+      await renderSyncStatus(status);
+      resolveSettingsSyncConflict();
+      return;
+    }
+    if (mode === 'pull' || (mode === 'auto' && status.state === 'remote-newer')) {
+      if (!confirm('使用云端数据将替换本机学习记录，并先备份本机。当前尚未保存的设置输入将保留，之后仍需点击保存设置。是否继续？')) return;
+      mode = 'pull';
+    }
+    let remoteVersion;
+    if (mode === 'pull' && status.provider === 'b2' && status.remoteConflict && status.remoteVersions?.length > 1) {
+      const signature = JSON.stringify(status.remoteVersions.map(version => [version.id, version.checksum]));
+      const selected = selectedB2RemoteVersionId;
+      if (!selected || selectedB2RemoteVersionsSignature !== signature || !status.remoteVersions.some(version => version.id === selected)) {
+        await renderSyncStatus(status);
+        resolveSettingsSyncConflict();
+        return;
+      }
+      remoteVersion = selected;
+    }
+    if (mode === 'push' && ['conflict', 'remote-newer'].includes(status.state) && !confirm('保留本机将覆盖云端学习记录。本机会先备份，确定上传本机数据吗？')) return;
+    if (mode === 'push' || mode === 'pull') {
+      if (!await window.englishAnki.backupData()) throw Error('本机备份失败，已取消同步');
+    }
+    const observation = status.expected ? { expected: status.expected, ...(remoteVersion ? { remoteVersion } : {}) } : undefined;
+    const result = await (mode === 'push' ? window.englishAnki.pushSyncData(observation) : mode === 'pull' ? window.englishAnki.pullSyncData(observation) : window.englishAnki.autoSyncData());
+    if (result?.action === 'conflict' || result?.state === 'conflict') {
+      await renderSyncStatus(result);
+      resolveSettingsSyncConflict();
+      return;
+    }
+    if (result?.ok === false) throw Error(result.error || '同步失败，请检查连接或云端文件');
+    // 只更新学习状态，不重新回填设置表单，避免覆盖未保存输入。
+    if ((mode === 'pull' && result?.ok) || result?.action === 'pulled') applyPulledSyncData(result);
+    await renderSyncStatus(result);
+    $('#syncConflictPanel').hidden = true;
+    const messages = { pushed: '本机新进度已同步', pulled: '云端新进度已同步到本机', none: '本机与云端已经一致', disabled: '请先配置同步连接', invalid: '云端文件校验失败，未执行同步' };
+    toast(mode === 'push' ? '本机学习数据已上传' : mode === 'pull' ? '已使用云端学习数据' : messages[result?.action] || '同步检查完成');
+  } catch (error) {
+    $('#syncStateLabel').textContent = `同步失败：${error.message}`;
+    toast(`同步失败：${error.message}`);
+  } finally {
+    settingsSyncBusy = false;
+    $('#saveSettingsBtn').disabled = false;
+    $('.settings-body').inert = false;
+  }
+}
+
 function setBackgroundInert(value) {
   ['.app-shell', '.titlebar', '.ambient'].forEach(selector => {
     $$(selector).forEach(element => { element.inert = value; });
@@ -2769,16 +3027,29 @@ function openModal(id) {
   requestAnimationFrame(() => {
     if (!modal.classList.contains('open')) return;
     const target = $$('input:not([type="hidden"]), select, textarea, button:not(.modal-close):not([disabled]), [tabindex="0"]', modal)
-      .find(element => element.offsetParent !== null) || modal.querySelector('.modal-close');
+      .find(element => element.offsetParent !== null && !element.closest('[inert]')) || modal.querySelector('.modal-close');
     target?.focus();
   });
 }
 
-function closeModals() {
+function closeModals(force = false) {
+  const settingsOpen = $('#settingsModal')?.classList.contains('open');
+  if (settingsOpen && force !== true) {
+    if (settingsOperationBusy || settingsSyncBusy) { toast('正在处理，请稍候再关闭设置'); return false; }
+    if (settingsDirty() && !confirm('设置有未保存的更改，确定放弃这些更改并离开吗？')) return false;
+  }
   $$('.modal-backdrop').forEach(modal => modal.classList.remove('open'));
+  if (settingsOpen) {
+    settingsLoadToken += 1;
+    settingsBaseline = null;
+    $('#cloudSyncPasswordInput').value = '';
+    $('#b2ApplicationKeyInput').value = '';
+    document.body.classList.remove('settings-open');
+  }
   setBackgroundInert(false);
   if (lastModalFocus?.isConnected) lastModalFocus.focus();
   lastModalFocus = null;
+  return true;
 }
 
 function parseDelimited(text, filename) {
@@ -2899,6 +3170,7 @@ function applyZoom() {
     : (window.outerWidth <= 1100 || window.outerHeight <= 740 ? 1 : 1.15);
   const sizeLimit = Math.min(window.outerWidth / 980, window.outerHeight / 680);
   const factor = Math.max(1, Math.min(desired, sizeLimit));
+  document.documentElement.style.setProperty('--app-zoom-factor', String(factor));
   window.englishAnki.setZoomFactor(factor);
   return factor;
 }
@@ -2940,7 +3212,9 @@ async function renderBackupList() {
     }
     const meta = inspection.meta || {};
     const preview = `包含 ${meta.learned || 0} 个已学习单词、${meta.reviews || 0} 次评分和 ${meta.customWords || 0} 个自定义词。`;
+    if (settingsDirty() && !confirm('恢复备份会放弃当前尚未保存的设置输入，是否继续？')) return;
     if (!confirm(`恢复前预览：${preview}\n\n完整性：${inspection.integrity === 'verified' ? 'SHA-256 已验证' : '旧版兼容备份'}。\n当前数据会先自动备份，然后再恢复。是否继续？`)) return;
+    try { await flushStateBeforeSync(); } catch (error) { return toast(error.message); }
     const data = await window.englishAnki.restoreBackup(button.dataset.restore);
     if (!data) { toast('恢复失败：备份文件无效或当前数据备份失败'); return; }
     state = normalizeState(data);
@@ -2953,7 +3227,7 @@ async function renderBackupList() {
     document.body.classList.toggle('dark', state.settings.theme === 'dark');
     applyPerformanceMode();
     applyZoom();
-    closeModals();
+    closeModals(true);
     refreshDataViews();
     toast('已从备份恢复');
   }));
@@ -2972,6 +3246,11 @@ async function renderBackupLocation() {
   }
 }
 
+function syncMetaSummary(meta) {
+  if (!meta) return '暂无可读取进度';
+  return `${Number(meta.learned || 0)} 词 · ${Number(meta.reviews || 0)} 次评分`;
+}
+
 async function renderSyncStatus(provided) {
   const status = provided || await window.englishAnki.syncStatus();
   const label = $('#syncLocationLabel');
@@ -2979,21 +3258,28 @@ async function renderSyncStatus(provided) {
   label.textContent = status.directory || '尚未配置';
   label.title = status.directory || '';
   const messages = {
-    disabled: '选择 OneDrive、坚果云或其他同步文件夹后启用',
-    empty: '目录和本机都没有可同步数据',
+    disabled: '请先配置 WebDAV 连接或桌面同步文件夹',
+    'not-tested': '连接已保存，尚未检测或同步学习记录',
+    empty: '传输已连接，两端暂无可同步数据',
     'local-only': '云端暂无数据，可以上传本机记录',
     'local-newer': '本机有新进度，等待上传',
     'remote-newer': '云端有新进度，等待拉取',
     synced: '本机与云端一致',
-    conflict: '本机和云端都已修改，请手动选择保留哪一份',
-    invalid: '云端同步文件校验失败，不会自动覆盖本机'
+    conflict: '本机和云端都已修改，请明确选择保留哪份',
+    invalid: '云端同步文件校验失败，不会覆盖本机',
+    error: `连接或同步失败：${status.error || '请检查传输配置'}`
   };
-  $('#syncStateLabel').textContent = messages[status.state] || status.state;
+  $('#syncStateLabel').textContent = messages[status.state] || status.state || '尚未同步';
   $('#syncStateLabel').className = `sync-state ${status.state || 'disabled'}`;
-  $('#syncAutoInput').checked = status.auto !== false;
+  // 状态刷新只更新展示，不覆盖用户尚未保存的表单。
+  $('#syncLocalMeta').textContent = syncMetaSummary(status.localMeta);
+  $('#syncRemoteMeta').textContent = syncMetaSummary(status.remoteMeta);
+  const when = status.lastSyncedAt ? new Date(status.lastSyncedAt) : null;
+  $('#syncLastSyncedAt').textContent = `最近成功同步：${when && !Number.isNaN(when.getTime()) ? when.toLocaleString('zh-CN') : '尚未同步'}`;
   $('#resetSyncDirBtn').disabled = !status.configured;
   ['syncPullBtn', 'syncPushBtn', 'syncNowBtn'].forEach(id => { $(`#${id}`).disabled = !status.configured; });
   $('#syncPullBtn').disabled = !status.configured || !status.remoteMeta || status.state === 'invalid';
+  updateB2RemoteVersionSelector(status);
   return status;
 }
 
@@ -3011,11 +3297,22 @@ function applyPulledSyncData(result) {
   refreshDataViews();
 }
 
-function renderUpdateStatus(status) {
+function registerMobileSyncLifecycle() {
+  window.englishAnki.registerSyncLifecycle?.({
+    flush: async () => {
+      if (settingsLoading || settingsOperationBusy || settingsSyncBusy || $('#settingsModal')?.classList.contains('open')) return false;
+      clearTimeout(saveTimer);
+      return await window.englishAnki.saveData(state) !== false;
+    },
+    apply: applyPulledSyncData
+  });
+}
+
+function renderUpdateStatus(status, fillPreferences = false) {
   if (!status || !$('#updateStatusCopy')) return;
   $('#currentVersionLabel').textContent = status.currentVersion || '—';
-  if ('source' in status) $('#updateSourceInput').value = status.source || '';
-  if ('auto' in status) $('#autoUpdateCheckInput').checked = status.auto !== false;
+  if (fillPreferences && 'source' in status) $('#updateSourceInput').value = status.source || '';
+  if (fillPreferences && 'auto' in status) $('#autoUpdateCheckInput').checked = status.auto !== false;
   const result = status.result || status;
   pendingUpdateResult = result?.available ? result : null;
   const button = $('#openUpdateBtn');
@@ -3034,13 +3331,34 @@ function renderUpdateStatus(status) {
   else $('#updateStatusCopy').textContent = '尚未检查更新。';
 }
 
-async function loadIntegrationSettings() {
+async function loadIntegrationSettings(token = settingsLoadToken) {
   try {
-    const [sync, update] = await Promise.all([window.englishAnki.syncStatus(), window.englishAnki.updateStatus()]);
+    const [sync, update, preferences] = await Promise.all([
+      window.englishAnki.syncStatus(), window.englishAnki.updateStatus(),
+      window.englishAnki.syncPreferences ? window.englishAnki.syncPreferences() : Promise.resolve(null)
+    ]);
+    if (token !== settingsLoadToken) return false;
     await renderSyncStatus(sync);
-    renderUpdateStatus(update);
+    const connection = preferences || { provider: isMobileSettings() ? 'webdav' : 'folder', auto: sync.auto };
+    $('#cloudSyncProviderInput').value = connection.provider || (isMobileSettings() ? 'webdav' : 'folder');
+    $('#cloudSyncEndpointInput').value = connection.endpoint || '';
+    $('#cloudSyncUsernameInput').value = connection.username || '';
+    $('#cloudSyncPasswordInput').value = '';
+    $('#cloudSyncPasswordInput').placeholder = connection.hasPassword && connection.provider !== 'b2' ? '已保存密码；留空不修改' : '填写服务密码 / 应用密码';
+    $('#b2BucketIdInput').value = connection.bucketId || '';
+    $('#b2KeyIdInput').value = connection.keyId || '';
+    $('#b2PrefixInput').value = connection.prefix ?? 'english-anki/';
+    $('#b2ApplicationKeyInput').value = '';
+    $('#b2ApplicationKeyInput').placeholder = connection.hasPassword && connection.provider === 'b2' ? '已保存 Application Key；留空不修改' : '填写 Application Key';
+    $('#syncAutoInput').checked = connection.auto !== false;
+    updateSyncProviderFields();
+    settingsConnectionBaseline = syncConnectionSignature();
+    renderUpdateStatus(update, true);
+    $('#syncConnectionFeedback').textContent = '连接可用不代表数据已同步。保存连接后，请在下方执行同步。';
+    return true;
   } catch (error) {
-    $('#syncStateLabel').textContent = `读取失败：${error.message}`;
+    if (token === settingsLoadToken) $('#syncStateLabel').textContent = `设置读取失败：${error.message}。请关闭后重新打开设置。`;
+    return false;
   }
 }
 
@@ -3261,10 +3579,55 @@ function bindEvents() {
     $('#examDateInput').value = state.settings.examDate || '';
     $('#examDateInput').min = todayKey();
     updateExamPlanPreview();
+    const token = ++settingsLoadToken;
+    settingsBaseline = null;
+    settingsLoading = true;
+    $('#saveSettingsBtn').disabled = true;
+    $('.settings-body').inert = true;
+    $('.settings-body').inert = true;
+    $('#syncConflictPanel').hidden = true;
+    $('#settingsModal').classList.remove('settings-detail');
+    document.body.classList.add('settings-open');
+    document.body.classList.toggle('mobile-app', isMobileSettings());
+    selectSettingsCategory('learning', false);
+    $('#settingsModal').classList.remove('settings-detail');
+    updateSyncProviderFields();
+    updateSettingsDirty();
     renderBackupList();
     renderBackupLocation();
-    loadIntegrationSettings();
     openModal('#settingsModal');
+    const loaded = await loadIntegrationSettings(token);
+    if (token !== settingsLoadToken) return;
+    settingsLoading = false;
+    $('.settings-body').inert = !loaded;
+    $('#saveSettingsBtn').disabled = !loaded;
+    settingsBaseline = settingsValues();
+    updateSettingsDirty();
+    if (!loaded) $('#settingsSaveStatus').textContent = '读取失败，请重新打开';
+  });
+  $$('[data-settings-category]').forEach(button => button.addEventListener('click', () => selectSettingsCategory(button.dataset.settingsCategory)));
+  $('#settingsBackBtn').addEventListener('click', handleSettingsBack);
+  $('#settingsModal').addEventListener('input', updateSettingsDirty);
+  $('#settingsModal').addEventListener('change', updateSettingsDirty);
+  $('#cloudSyncProviderInput').addEventListener('change', updateSyncProviderFields);
+  $('#b2RemoteVersionInput').addEventListener('change', event => {
+    selectedB2RemoteVersionId = event.target.value;
+  });
+  $('#testSyncConnectionBtn').addEventListener('click', testSettingsSyncConnection);
+  $('#saveSyncConnectionBtn').addEventListener('click', async () => {
+    if (settingsOperationBusy || settingsSyncBusy || settingsLoading) return;
+    settingsOperationBusy = true;
+    $('#saveSettingsBtn').disabled = true;
+    $('.settings-body').inert = true;
+    $('#saveSyncConnectionBtn').disabled = true;
+    try { await saveSyncConnection(); }
+    catch (error) { $('#syncConnectionFeedback').textContent = `连接未保存：${error.message}`; }
+    finally {
+      settingsOperationBusy = false;
+      $('#saveSettingsBtn').disabled = false;
+    $('.settings-body').inert = false;
+      $('#saveSyncConnectionBtn').disabled = false;
+    }
   });
   function syncLimitControl(modeSelect, input, value) {
     const presets = new Set([...modeSelect.options].map(option => option.value).filter(v => v !== 'custom' && v !== 'unlimited'));
@@ -3424,34 +3787,53 @@ function bindEvents() {
   zone.addEventListener('drop', event => event.dataTransfer.files[0] && importFile(event.dataTransfer.files[0]));
   $('#downloadTemplate').addEventListener('click', downloadTemplate);
   $('#saveSettingsBtn').addEventListener('click', async () => {
-    state.settings.dailyNew = readLimitValue($('#dailyNewMode'), $('#dailyNewInput'));
-    state.settings.dailyReview = readLimitValue($('#dailyReviewMode'), $('#dailyReviewInput'));
-    state.settings.workloadProtection = $('#workloadProtectionInput').checked;
-    state.settings.dailyStudyMinutes = Math.max(15, Math.min(240, Math.round(Number($('#dailyStudyMinutesInput').value) || 45)));
-    state.settings.performanceMode = ['auto', 'full', 'smooth'].includes($('#performanceModeInput').value) ? $('#performanceModeInput').value : 'auto';
-    state.settings.autoSpeak = $('#autoSpeakInput').checked;
-    state.settings.voice = ['female', 'male', 'system'].includes($('#voiceInput').value) ? $('#voiceInput').value : 'female';
-    state.settings.restReminderEnabled = $('#restReminderEnabledInput').checked;
-    state.settings.restReminderMinutes = Math.max(10, Math.min(90, Math.round(Number($('#restReminderMinutesInput').value) || 25)));
-    state.settings.zoom = $('#zoomInput').value;
-    state.settings.desiredRetention = Math.max(.7, Math.min(.99, Number($('#desiredRetentionInput').value) || .9));
-    state.settings.maximumInterval = Math.max(7, Math.min(36500, Math.round(Number($('#maximumIntervalInput').value) || 36500)));
+    if (settingsLoading || settingsOperationBusy || settingsSyncBusy || !settingsBaseline) return;
+    settingsOperationBusy = true;
+    $('#saveSettingsBtn').disabled = true;
+    $('.settings-body').inert = true;
+    const previousSettings = state.settings;
+    const nextSettings = { ...state.settings };
+    nextSettings.dailyNew = readLimitValue($('#dailyNewMode'), $('#dailyNewInput'));
+    nextSettings.dailyReview = readLimitValue($('#dailyReviewMode'), $('#dailyReviewInput'));
+    nextSettings.workloadProtection = $('#workloadProtectionInput').checked;
+    nextSettings.dailyStudyMinutes = Math.max(15, Math.min(240, Math.round(Number($('#dailyStudyMinutesInput').value) || 45)));
+    nextSettings.performanceMode = ['auto', 'full', 'smooth'].includes($('#performanceModeInput').value) ? $('#performanceModeInput').value : 'auto';
+    nextSettings.autoSpeak = $('#autoSpeakInput').checked;
+    nextSettings.voice = ['female', 'male', 'system'].includes($('#voiceInput').value) ? $('#voiceInput').value : 'female';
+    nextSettings.restReminderEnabled = $('#restReminderEnabledInput').checked;
+    nextSettings.restReminderMinutes = Math.max(10, Math.min(90, Math.round(Number($('#restReminderMinutesInput').value) || 25)));
+    nextSettings.zoom = $('#zoomInput').value;
+    nextSettings.desiredRetention = Math.max(.7, Math.min(.99, Number($('#desiredRetentionInput').value) || .9));
+    nextSettings.maximumInterval = Math.max(7, Math.min(36500, Math.round(Number($('#maximumIntervalInput').value) || 36500)));
     const examPlan = examStudyPlan($('#examDateInput').value);
-    state.settings.examDate = examPlan?.expired ? '' : $('#examDateInput').value;
+    nextSettings.examDate = examPlan?.expired ? '' : $('#examDateInput').value;
     try {
+      if (syncConnectionSignature() !== settingsConnectionBaseline || $('#cloudSyncPasswordInput').value) await saveSyncConnection();
       await window.englishAnki.setSyncAuto($('#syncAutoInput').checked);
+      rememberSettingsFields(['syncAutoInput']);
       await window.englishAnki.setUpdatePreferences({ source: $('#updateSourceInput').value.trim(), auto: $('#autoUpdateCheckInput').checked });
+      rememberSettingsFields(['updateSourceInput', 'autoUpdateCheckInput']);
+      state.settings = nextSettings;
+      persist();
+      await flushStateBeforeSync();
+      applyPerformanceMode(true);
+      const appliedZoom = applyZoom();
+      const requestedZoom = Number(state.settings.zoom);
+      const zoomLimited = Number.isFinite(requestedZoom) && requestedZoom > appliedZoom + .01;
+      keywordFamiliarityCache.clear();
+      closeModals(true);
+      renderHome();
+      if (currentRoute === 'stats') renderStats();
+      toast(zoomLimited ? `学习设置已保存；当前窗口下缩放限制为 ${Math.round(appliedZoom * 100)}%` : '学习设置已保存');
     } catch (error) {
-      return toast(`设置未保存：${error.message}`);
+      state.settings = previousSettings;
+      toast(`设置未完整保存：${error.message}`);
+    } finally {
+      settingsOperationBusy = false;
+      $('#saveSettingsBtn').disabled = false;
+    $('.settings-body').inert = false;
+      updateSettingsDirty();
     }
-    applyPerformanceMode(true);
-    const appliedZoom = applyZoom();
-    const requestedZoom = Number(state.settings.zoom);
-    const zoomLimited = Number.isFinite(requestedZoom) && requestedZoom > appliedZoom + .01;
-    keywordFamiliarityCache.clear();
-    persist(); closeModals(); renderHome();
-    if (currentRoute === 'stats') renderStats();
-    toast(zoomLimited ? `学习设置已保存；当前窗口下缩放限制为 ${Math.round(appliedZoom * 100)}%` : '学习设置已保存');
   });
   let resetArmed = false;
   let resetArmTimer = 0;
@@ -3474,6 +3856,8 @@ function bindEvents() {
     const button = $('#resetDataBtn');
     button.textContent = '清除学习记录并恢复示例词库';
     button.classList.remove('danger-armed');
+    if (settingsDirty() && !confirm('清除学习记录会放弃当前未保存的设置输入，确定继续吗？')) return;
+    try { await flushStateBeforeSync(); } catch (error) { return toast(error.message); }
     if (!await window.englishAnki.backupData()) return toast('备份失败，已取消清除学习记录');
     const settings = state.settings;
     state = { ...defaultState(), settings };
@@ -3483,7 +3867,7 @@ function bindEvents() {
     relatedWordCache.clear();
     keywordFamiliarityCache.clear();
     resetStudySessionState();
-    persist(); closeModals(); refreshDataViews();
+    persist(); closeModals(true); refreshDataViews();
     toast('学习记录已清除（已先自动备份）');
   });
   $('#exportBtn').addEventListener('click', async () => { if (await window.englishAnki.exportData(state)) toast('学习记录已导出'); });
@@ -3540,38 +3924,42 @@ function bindEvents() {
     toast(location.created ? '已恢复默认备份目录' : '已恢复默认备份目录，但备份失败');
   });
   $('#chooseSyncDirBtn').addEventListener('click', async () => {
-    const status = await window.englishAnki.chooseSyncDirectory();
-    if (!status) return;
-    await renderSyncStatus(status);
-    toast('同步目录已配置，请选择上传本机或使用云端数据');
+    if (settingsOperationBusy || settingsSyncBusy || isMobileSettings()) return;
+    settingsOperationBusy = true;
+    try {
+      const status = await window.englishAnki.chooseSyncDirectory();
+      if (!status) return;
+      await renderSyncStatus(status);
+      $('#cloudSyncProviderInput').value = 'folder';
+      settingsConnectionBaseline = syncConnectionSignature();
+      rememberSettingsFields(['cloudSyncProviderInput', 'cloudSyncEndpointInput', 'cloudSyncUsernameInput']);
+      toast('传输目录已配置，尚未同步数据。请选择上传本机或使用云端数据');
+    } catch (error) { toast(`目录配置失败：${error.message}`); }
+    finally { settingsOperationBusy = false; }
   });
   $('#resetSyncDirBtn').addEventListener('click', async () => {
-    const status = await window.englishAnki.resetSyncDirectory();
-    await renderSyncStatus(status);
-    toast('已停用文件夹同步，云端文件不会被删除');
+    if (settingsOperationBusy || settingsSyncBusy || isMobileSettings()) return;
+    if (!confirm('停用文件夹同步？云端文件不会被删除。')) return;
+    settingsOperationBusy = true;
+    try {
+      await renderSyncStatus(await window.englishAnki.resetSyncDirectory());
+      toast('已停用文件夹同步，云端文件不会被删除');
+    } catch (error) { toast(`停用失败：${error.message}`); }
+    finally { settingsOperationBusy = false; }
   });
-  $('#syncPushBtn').addEventListener('click', async () => {
-    const status = await window.englishAnki.syncStatus();
-    if ((status.state === 'conflict' || status.state === 'remote-newer') && !confirm('上传本机数据会覆盖云端同步文件。当前本机数据会保留备份，是否继续？')) return;
-    if (!await window.englishAnki.backupData()) return toast('备份失败，已取消上传');
-    const result = await window.englishAnki.pushSyncData();
-    await renderSyncStatus(result);
-    toast(result.ok ? '本机学习数据已上传到同步目录' : '上传失败，请检查同步目录');
-  });
-  $('#syncPullBtn').addEventListener('click', async () => {
-    if (!confirm('将使用云端学习数据替换本机当前记录。本机数据会先自动备份，是否继续？')) return;
-    const result = await window.englishAnki.pullSyncData();
-    if (result.ok) applyPulledSyncData(result);
-    await renderSyncStatus(result);
-    toast(result.ok ? '已使用云端学习数据' : '拉取失败：云端文件无效或不可读取');
-  });
-  $('#syncNowBtn').addEventListener('click', async () => {
-    const result = await window.englishAnki.autoSyncData();
-    if (result.action === 'pulled') applyPulledSyncData(result);
-    await renderSyncStatus(result);
-    const messages = { pushed: '本机新进度已同步', pulled: '云端新进度已同步到本机', none: '本机与云端已经一致', conflict: '检测到冲突，请选择保留本机或云端', invalid: '云端文件校验失败，未执行同步' };
-    toast(messages[result.action] || (result.ok ? '同步检查完成' : '同步需要你处理'));
-  });
+  const syncFromSettings = mode => {
+    if (syncConnectionSignature() !== settingsConnectionBaseline || $('#cloudSyncPasswordInput').value || $('#b2ApplicationKeyInput').value) {
+      toast('连接有未保存更改，请先保存连接，再执行同步');
+      return;
+    }
+    return runSettingsSync(mode);
+  };
+  $('#syncPushBtn').addEventListener('click', () => syncFromSettings('push'));
+  $('#syncPullBtn').addEventListener('click', () => syncFromSettings('pull'));
+  $('#syncNowBtn').addEventListener('click', () => syncFromSettings('auto'));
+  $('#syncKeepLocalBtn').addEventListener('click', () => syncFromSettings('push'));
+  $('#syncKeepRemoteBtn').addEventListener('click', () => syncFromSettings('pull'));
+  $('#syncCancelConflictBtn').addEventListener('click', () => { $('#syncConflictPanel').hidden = true; $('#syncNowBtn').focus(); });
   $('#checkUpdateBtn').addEventListener('click', async () => {
     $('#updateStatusCopy').textContent = '正在检查更新…';
     try {
@@ -3626,7 +4014,7 @@ function bindEvents() {
   document.addEventListener('keydown', event => {
     const openDialog = $('.modal-backdrop.open');
     if (openDialog && event.key === 'Tab') {
-      const focusable = $$('button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]', openDialog).filter(element => element.offsetParent !== null);
+      const focusable = $$('button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]', openDialog).filter(element => element.offsetParent !== null && !element.closest('[inert]'));
       if (focusable.length) {
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
@@ -3634,7 +4022,7 @@ function bindEvents() {
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
       }
     }
-    if (event.key === 'Escape') { if (openDialog) { event.preventDefault(); closeModals(); return; } if (currentRoute === 'study' || currentRoute === 'memory') route('home'); }
+    if (event.key === 'Escape') { if (openDialog) { event.preventDefault(); if (openDialog.id === 'settingsModal') handleSettingsBack(); else closeModals(); return; } if (currentRoute === 'study' || currentRoute === 'memory') route('home'); }
     if (openDialog) return;
     if (currentRoute !== 'study' || /INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); undoLastRating(); return; }
@@ -3713,7 +4101,14 @@ async function init() {
     if (syncResult?.action === 'conflict') setTimeout(() => toast('云端与本机数据都已变化，请到设置中选择保留哪一份'), 700);
   } catch {}
   selectedDeck = state.selectedDeck || defaultDeckId();
+  registerMobileSyncLifecycle();
   window.englishAnki.onBeforeClose?.(() => {
+    if (!isMobileSettings() && $('#settingsModal')?.classList.contains('open')) {
+      if (settingsOperationBusy || settingsSyncBusy || (settingsDirty() && !confirm('设置有未保存更改，确定放弃并退出应用吗？'))) {
+        window.englishAnki.cancelClose?.();
+        return;
+      }
+    }
     clearTimeout(saveTimer);
     Promise.resolve(window.englishAnki.saveData(state))
       .then(saved => {

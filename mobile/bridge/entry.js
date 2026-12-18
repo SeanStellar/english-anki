@@ -1,4 +1,7 @@
 import { createFsrsApi } from './fsrs.js';
+import { registerPlugin, CapacitorHttp, Capacitor } from '@capacitor/core';
+import { createSyncController, createFetchRequest, createCapacitorRequest, verifyEnvelope } from '../../sync-webdav.js';
+import { compareAndSetKv } from './idb.js';
 import {
   getKv,
   setKv,
@@ -174,21 +177,12 @@ function nextBackupName() {
 async function createBackupRecord(data) {
   if (!isLearningData(data)) return null;
   const checksum = await checksumFor(data);
+  if (!checksum) return null;
   const createdAt = new Date().toISOString();
-  const payload = {
-    format: checksum ? BACKUP_FORMAT : `${BACKUP_FORMAT}-web`,
-    createdAt,
-    checksum,
-    data
-  };
+  const payload = { format: BACKUP_FORMAT, createdAt, checksum, data };
   return {
-    name: nextBackupName(),
-    createdAt,
-    size: JSON.stringify(payload).length,
-    valid: true,
-    integrity: checksum ? 'verified' : 'unverified',
-    meta: summarize(data),
-    payload
+    name: nextBackupName(), createdAt, size: JSON.stringify(payload).length,
+    valid: true, integrity: 'verified', meta: summarize(data), payload
   };
 }
 
@@ -216,7 +210,7 @@ async function maybeAutoBackup(data) {
   if (now - lastAutoBackupAt < AUTO_BACKUP_INTERVAL) return;
   lastAutoBackupAt = now;
   try {
-    await saveBackup(data);
+    if (!await saveBackup(data)) lastAutoBackupAt = 0;
   } catch {
     lastAutoBackupAt = 0;
   }
@@ -276,10 +270,10 @@ async function inspectBackup(name) {
     const current = await checksumFor(data);
     checksumValid = current === null ? null : current === record.payload.checksum;
   }
-  const valid = schemaValid && checksumValid !== false;
+  const valid = schemaValid && checksumValid === true;
   return {
     valid,
-    integrity: valid ? (checksumValid ? 'verified' : 'unverified') : 'failed',
+    integrity: valid ? 'verified' : 'failed',
     meta: record.meta || summarize(data)
   };
 }
@@ -288,22 +282,83 @@ async function restoreBackup(name) {
   const record = await getBackup(name);
   if (!record?.payload || !isLearningData(record.payload.data)) return null;
   try {
+    // 恢复入口独立复验，不能信任列表或上一次检查的缓存。
+    if (record.payload.format !== BACKUP_FORMAT) return null;
+    await verifyEnvelope(record.payload, checksumFor, isLearningData);
     const current = await loadData();
-    if (current) await saveBackup(current);
-  } catch {
-    return null;
-  }
-  return record.payload.data;
+    if (current && !await saveBackup(current)) return null;
+    return record.payload.data;
+  } catch { return null; }
 }
 
-function syncStatusUnavailable() {
-  return {
-    configured: false,
-    state: 'disabled',
-    auto: true,
-    directory: '移动端暂不支持目录同步',
-    remoteMeta: null
-  };
+const SyncCredentials = registerPlugin('SyncCredentials');
+let sessionPassword = '';
+let sessionCredentialKey = '';
+function isNative() { return Capacitor.isNativePlatform(); }
+async function readSyncPreferences() {
+  const p = await getKv('sync-preferences') || {};
+  return { provider: p.provider === 'b2' ? 'b2' : p.provider === 'webdav' ? 'webdav' : 'folder', endpoint: p.endpoint || '', username: p.username || '', bucketId: typeof p.bucketId === 'string' ? p.bucketId : '', keyId: typeof p.keyId === 'string' ? p.keyId : '', prefix: typeof p.prefix === 'string' ? p.prefix : '', syncAuto: p.syncAuto === true, lastSyncChecksum: p.lastSyncChecksum || '', lastSyncedAt: p.lastSyncedAt || 0, connectionId: p.connectionId || '' };
+}
+const webdavSync = createSyncController({
+  loadPreferences: readSyncPreferences,
+  savePreferences: async patch => { await setKv('sync-preferences', { ...await readSyncPreferences(), ...patch }); },
+  credentials: {
+    async get(key) {
+      if (isNative()) {
+        if (Capacitor.getPlatform() !== 'android') throw new Error('credential-unavailable');
+        try { return (await SyncCredentials.get({ key })).password || ''; }
+        catch { throw new Error('credential-unavailable'); }
+      }
+      return sessionCredentialKey === key ? sessionPassword : '';
+    },
+    async set(password, key) {
+      if (isNative()) {
+        if (Capacitor.getPlatform() !== 'android') throw new Error('credential-unavailable');
+        try { await SyncCredentials.set({ password, key }); }
+        catch { throw new Error('credential-unavailable'); }
+      } else { sessionCredentialKey = key; sessionPassword = password; }
+    }
+  },
+  readLocal: loadData,
+  backupLocal: async current => !!await saveBackup(current),
+  writeLocal: async (data, expectedChecksum) => {
+    const current = await loadData();
+    if ((current ? await checksumFor(current) : '') !== expectedChecksum) throw new Error('local-changed');
+    if (!await compareAndSetKv('learning-data', current, data)) throw new Error('local-changed');
+  },
+  clearSession: async () => { await deleteKv('study-session'); },
+  checksumFor, isLearningData,
+  request: request => isNative() ? createCapacitorRequest(CapacitorHttp)(request) : createFetchRequest()(request),
+  credentialStorage: isNative() ? 'android-keystore' : 'session-only'
+});
+
+// 生命周期自动拉取必须由 UI 提供可等待的保存和应用回调；未注册时只安全推送。
+let syncLifecycle = null;
+let lifecycleBusy = false;
+function registerSyncLifecycle(handlers) {
+  if (typeof handlers?.flush !== 'function' || typeof handlers?.apply !== 'function') throw new Error('invalid-sync-lifecycle');
+  syncLifecycle = handlers;
+  return () => { if (syncLifecycle === handlers) syncLifecycle = null; };
+}
+async function runLifecycleSync(allowPull) {
+  if (lifecycleBusy || document.visibilityState === 'hidden' || document.querySelector('.modal-backdrop.open')) return;
+  lifecycleBusy = true;
+  try {
+    const handlers = syncLifecycle;
+    if (!handlers) return;
+    if (await handlers.flush() === false) return;
+    const result = await webdavSync.autoSync(allowPull && !document.body.classList.contains('study-mode'));
+    if (result.ok && result.action === 'pulled') await handlers.apply(result);
+    window.dispatchEvent(new CustomEvent('english-anki:sync-status', { detail: result }));
+  } catch {} finally { lifecycleBusy = false; }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'hidden') void runLifecycleSync(true);
+});
+setInterval(() => { void runLifecycleSync(false); }, 5 * 60 * 1000);
+if (isNative()) {
+  const App = registerPlugin('App');
+  App.addListener('appStateChange', ({ isActive }) => { if (isActive) void runLifecycleSync(true); }).catch(() => {});
 }
 
 function downloadJson(data) {
@@ -454,13 +509,19 @@ window.englishAnki = {
   listBackups,
   inspectBackup,
   restoreBackup,
-  syncStatus: () => Promise.resolve(syncStatusUnavailable()),
+  platform: Capacitor.getPlatform(),
+  isNativePlatform: isNative(),
+  syncPreferences: () => webdavSync.preferences(),
+  configureSync: config => webdavSync.configure(config),
+  testSyncConnection: config => webdavSync.testConnection(config),
+  syncStatus: () => webdavSync.status(),
   chooseSyncDirectory: () => Promise.resolve(null),
-  resetSyncDirectory: () => Promise.resolve(syncStatusUnavailable()),
-  pushSyncData: () => Promise.resolve({ ok: false }),
-  pullSyncData: () => Promise.resolve({ ok: false }),
-  autoSyncData: () => Promise.resolve({ ok: true, action: 'disabled' }),
-  setSyncAuto: () => Promise.resolve(syncStatusUnavailable()),
+  resetSyncDirectory: () => webdavSync.configure({ provider: 'folder' }),
+  pushSyncData: options => webdavSync.push(options),
+  pullSyncData: options => webdavSync.pull(options),
+  autoSyncData: () => webdavSync.autoSync(true),
+  setSyncAuto: enabled => webdavSync.setAuto(enabled),
+  registerSyncLifecycle,
   updateStatus: () => Promise.resolve({ currentVersion: APP_VERSION, source: '', auto: true }),
   setUpdatePreferences: preferences => Promise.resolve({
     currentVersion: APP_VERSION,

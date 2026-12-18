@@ -1,0 +1,252 @@
+const { syncStateFor, verifyEnvelope, summarize } = require('./integration-utils');
+const { normalizeB2Config, createB2Transport } = require('./sync-b2');
+const FORMAT = 'english-anki-backup-v2';
+const MAX_BYTES = 32 * 1024 * 1024;
+const TIMEOUT_MS = 15000;
+const SAFE_ERRORS = new Set(['invalid-config', 'password-required', 'network-error', 'timeout', 'too-large', 'invalid-remote', 'etag-required', 'conflict', 'observation-required', 'backup-failed', 'local-changed', 'not-configured', 'invalid-local', 'busy', 'credential-unavailable', 'probe-cleanup-failed', 'b2-permission', 'invalid-b2-response', 'b2-version-required']);
+function fail(code) { throw new Error(code); }
+function safeError(error) { return SAFE_ERRORS.has(error?.message) || /^http-\d{3}$/.test(error?.message || '') ? error.message : 'network-error'; }
+function normalizeConfig(value = {}) {
+  try {
+    const url = new URL(value.endpoint);
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) fail('invalid-config');
+    const username = value.username;
+    if (typeof username !== 'string' || !username.trim() || /[:\x00-\x1f\x7f]/.test(username) || username.length > 1024) fail('invalid-config');
+    if (value.password !== undefined && (typeof value.password !== 'string' || !value.password || /[\x00-\x1f\x7f]/.test(value.password) || value.password.length > 4096)) fail('invalid-config');
+    if (!url.pathname.endsWith('/')) url.pathname += '/';
+    return { provider: 'webdav', endpoint: url.href, username, ...(value.password !== undefined ? { password: value.password } : {}) };
+  } catch { fail('invalid-config'); }
+}
+function header(headers, name) {
+  return String(Object.entries(headers || {}).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1] || '');
+}
+function byteLength(text) { return new TextEncoder().encode(text).length; }
+function basicAuth(username, password) {
+  const bytes = new TextEncoder().encode(`${username}:${password}`);
+  let binary = ''; for (const byte of bytes) binary += String.fromCharCode(byte);
+  return `Basic ${btoa(binary)}`;
+}
+function createFetchRequest(fetchImpl = globalThis.fetch, { maxBytes = MAX_BYTES, timeoutMs = TIMEOUT_MS } = {}) {
+  return async ({ url, method, headers, body }) => {
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+    try {
+      if (body && byteLength(body) > maxBytes) fail('too-large');
+      const response = await fetchImpl(url, { method, headers, body, redirect: 'error', signal: controller.signal, cache: 'no-store' });
+      const resultHeaders = Object.fromEntries(response.headers.entries());
+      if (Number(header(resultHeaders, 'content-length')) > maxBytes) { controller.abort(); fail('too-large'); }
+      let size = 0; const chunks = [];
+      if (response.body) {
+        const reader = response.body.getReader();
+        try {
+          while (true) {
+            const part = await reader.read(); if (part.done) break;
+            size += part.value.byteLength; if (size > maxBytes) { controller.abort(); fail('too-large'); }
+            chunks.push(part.value);
+          }
+        } finally { await reader.cancel().catch(() => {}); }
+      }
+      const joined = new Uint8Array(size); let offset = 0;
+      for (const chunk of chunks) { joined.set(chunk, offset); offset += chunk.length; }
+      return { status: response.status, headers: resultHeaders, body: new TextDecoder().decode(joined) };
+    } catch (error) { fail(timedOut ? 'timeout' : safeError(error)); }
+    finally { clearTimeout(timer); }
+  };
+}
+function createCapacitorRequest(http, { maxBytes = MAX_BYTES, timeoutMs = TIMEOUT_MS } = {}) {
+  return async ({ url, method, headers, body }) => {
+    let timer;
+    try {
+      if (body && byteLength(body) > maxBytes) fail('too-large');
+      const result = await Promise.race([
+        http.request({ url, method, headers, ...(body !== undefined ? { data: body } : {}), responseType: 'text', disableRedirects: true, connectTimeout: timeoutMs, readTimeout: timeoutMs }),
+        new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('timeout')), timeoutMs); })
+      ]);
+      const text = typeof result.data === 'string' ? result.data : JSON.stringify(result.data ?? '');
+      if (Number(header(result.headers, 'content-length')) > maxBytes || byteLength(text) > maxBytes) fail('too-large');
+      return { status: result.status, headers: result.headers || {}, body: text };
+    } catch (error) { fail(safeError(error)); }
+    finally { clearTimeout(timer); }
+  };
+}
+function createWebDavTransport({ config, request, checksumFor, isLearningData }) {
+  const normalized = normalizeConfig(config);
+  if (!normalized.password) fail('password-required');
+  const headers = { Authorization: basicAuth(normalized.username, normalized.password) };
+  const fileUrl = new URL('english-anki-sync.json', normalized.endpoint).href;
+  async function send(url, method, extra = {}, body) {
+    const result = await request({ url, method, headers: { ...headers, ...extra }, body });
+    if (result.status >= 300 && result.status < 400) fail(`http-${result.status}`);
+    return result;
+  }
+  return {
+    async test() {
+      const probeUrl = new URL(`english-anki-connection-test-${globalThis.crypto.randomUUID()}.tmp`, normalized.endpoint).href;
+      const created = await send(probeUrl, 'PUT', { 'If-None-Match': '*', 'Content-Type': 'application/octet-stream' }, '');
+      if (![200, 201, 204].includes(created.status)) fail(`http-${created.status}`);
+      const etag = header(created.headers, 'etag');
+      const removed = await send(probeUrl, 'DELETE', etag && !/^W\//i.test(etag) ? { 'If-Match': etag } : {});
+      if (![200, 204, 404].includes(removed.status)) fail('probe-cleanup-failed');
+      return { ok: true };
+    },
+    async read() {
+      const response = await send(fileUrl, 'GET');
+      if (response.status === 404) return null;
+      if (response.status !== 200) fail(`http-${response.status}`);
+      let payload; try { payload = JSON.parse(response.body); } catch { fail('invalid-remote'); }
+      return { ...await verifyEnvelope(payload, checksumFor, isLearningData), etag: header(response.headers, 'etag') };
+    },
+    async write(envelope, expected) {
+      if (expected.remoteExists && (!expected.etag || /^W\//i.test(expected.etag))) fail('etag-required');
+      const conditions = expected.remoteExists ? { 'If-Match': expected.etag } : { 'If-None-Match': '*' };
+      const response = await send(fileUrl, 'PUT', { ...conditions, 'Content-Type': 'application/json; charset=utf-8' }, JSON.stringify(envelope));
+      if (response.status === 412) fail('conflict');
+      if (![200, 201, 204].includes(response.status)) fail(`http-${response.status}`);
+      return { etag: header(response.headers, 'etag') };
+    }
+  };
+}
+function createSyncController(options) {
+  const { loadPreferences, savePreferences, credentials, readLocal, backupLocal, writeLocal, clearSession, checksumFor, isLearningData, request } = options;
+  let busy = false;
+  async function exclusive(work) {
+    if (busy) return { ok: false, state: 'error', error: 'busy' };
+    busy = true; try { return await work(); } finally { busy = false; }
+  }
+  function isCloud(p) { return ['webdav', 'b2'].includes(p.provider); }
+  function credentialKey(p) { return p.provider === 'b2' ? `b2|${p.bucketId || ''}|${p.keyId || ''}|${p.prefix || ''}` : `${p.endpoint || ''}|${p.username || ''}`; }
+  function identity(p) {
+    return p.provider === 'b2'
+      ? `${p.connectionId || ''}|b2|${p.bucketId || ''}|${p.keyId || ''}|${p.prefix || ''}`
+      : `${p.connectionId || ''}|${p.provider}|${p.endpoint}|${p.username}`;
+  }
+  function normalizeConnection(config) { return config.provider === 'b2' ? normalizeB2Config(config) : normalizeConfig(config); }
+  function base(p) {
+    const configured = p.provider === 'b2' ? !!(p.bucketId && p.keyId) : p.provider === 'webdav' && !!p.endpoint;
+    return { provider: p.provider || 'folder', configured, directory: p.provider === 'b2' ? (configured ? `B2 / ${p.bucketId} / ${p.prefix || ''}` : '') : p.endpoint || '', auto: p.syncAuto !== false, localModifiedAt: 0, remoteModifiedAt: 0, remoteIntegrity: '', localMeta: null, remoteMeta: null, lastSyncedAt: p.lastSyncedAt || 0, credentialStorage: options.credentialStorage || 'encrypted' };
+  }
+  function versionViews(remote) { return (remote?.versions || []).map(({ id, checksum, meta, modifiedAt }) => ({ id, checksum, meta, modifiedAt })); }
+  async function transport(p, config) {
+    const normalized = normalizeConnection(config || p);
+    const same = normalized.provider === p.provider && credentialKey(normalized) === credentialKey(normalizeConnection(p));
+    const secret = normalized.password === undefined ? (same ? await credentials.get(credentialKey(p)) : '') : normalized.password;
+    const createTransport = normalized.provider === 'b2' ? createB2Transport : createWebDavTransport;
+    return createTransport({ config: { ...normalized, password: secret }, request, checksumFor, isLearningData });
+  }
+  async function snapshot() {
+    const p = await loadPreferences();
+    if (!isCloud(p) || !base(p).configured) return { ...base(p), state: 'disabled' };
+    const local = await readLocal();
+    if (local && !isLearningData(local)) fail('invalid-local');
+    const localChecksum = local ? await checksumFor(local) : '';
+    if (local && !localChecksum) fail('invalid-local');
+    const remote = await (await transport(p)).read();
+    const expected = { connection: identity(p), remoteExists: !!remote, etag: remote?.etag || '', checksum: remote?.checksum || '', localChecksum };
+    const state = remote?.conflict ? 'conflict' : syncStateFor({ configured: true, remoteExists: !!remote, remoteValid: true, localExists: !!local, localChecksum, remoteChecksum: remote?.checksum || '', lastSyncChecksum: p.lastSyncChecksum });
+    return { ...base(p), state, localMeta: summarize(local), remoteMeta: remote?.meta || null, remoteModifiedAt: remote?.modifiedAt || 0, remoteIntegrity: remote?.integrity || '', remoteConflict: !!remote?.conflict, remoteVersions: versionViews(remote), expected };
+  }
+  async function errorResult(error) {
+    const code = safeError(error);
+    const conflict = ['conflict', 'local-changed', 'b2-version-required'].includes(code);
+    let current = base(await loadPreferences());
+    if (conflict) { try { current = await snapshot(); } catch {} }
+    return { ...current, ok: false, state: conflict ? 'conflict' : 'error', error: code, action: conflict ? 'conflict' : 'error' };
+  }
+  async function status() { try { return await snapshot(); } catch (error) { return errorResult(error); } }
+  async function preferences() {
+    const p = await loadPreferences();
+    return { provider: p.provider || 'folder', endpoint: p.endpoint || '', username: p.username || '', bucketId: p.bucketId || '', keyId: p.keyId || '', prefix: p.prefix ?? 'english-anki/', hasPassword: isCloud(p) && !!(await credentials.get(credentialKey(p))), auto: p.syncAuto !== false, credentialStorage: options.credentialStorage || 'encrypted' };
+  }
+  async function configure(config = {}) {
+    return exclusive(async () => {
+      const p = await loadPreferences();
+      if (!['folder', 'webdav', 'b2'].includes(config.provider)) fail('invalid-config');
+      if (config.provider === 'folder') {
+        await savePreferences({ provider: 'folder', syncAuto: false, lastSyncChecksum: '', lastSyncedAt: 0, connectionId: `${Date.now()}-${Math.random()}` });
+        return { ...base({ ...p, provider: 'folder', syncAuto: false, lastSyncedAt: 0 }), state: 'disabled' };
+      }
+      const next = normalizeConnection(config);
+      const changed = p.provider !== next.provider || credentialKey(p) !== credentialKey(next);
+      if (changed && next.password === undefined) fail('password-required');
+      if (next.password !== undefined) await credentials.set(next.password, credentialKey(next));
+      else if (!await credentials.get(credentialKey(p))) fail('password-required');
+      const patch = next.provider === 'b2' ? { provider: 'b2', bucketId: next.bucketId, keyId: next.keyId, prefix: next.prefix } : { provider: 'webdav', endpoint: next.endpoint, username: next.username };
+      if (changed || next.password !== undefined) Object.assign(patch, { syncAuto: false, lastSyncChecksum: '', lastSyncedAt: 0, connectionId: `${Date.now()}-${Math.random()}` });
+      await savePreferences(patch);
+      return { ...base(await loadPreferences()), state: 'not-tested' };
+    });
+  }
+  async function testConnection(config) {
+    try { const p = await loadPreferences(); return await (await transport(p, config)).test(); }
+    catch (error) { return { ok: false, error: safeError(error) }; }
+  }
+  function expectedFor(value, p) {
+    const expected = value?.expected || value;
+    if (!expected || expected.connection !== identity(p) || typeof expected.remoteExists !== 'boolean') fail('observation-required');
+    return expected;
+  }
+  async function pushInternal(value) {
+    try {
+      const p = await loadPreferences(); if (!isCloud(p)) fail('not-configured');
+      const expected = expectedFor(value, p); const data = await readLocal();
+      if (!isLearningData(data)) fail('invalid-local');
+      const checksum = await checksumFor(data); if (!checksum) fail('invalid-local');
+      if (checksum !== expected.localChecksum) fail('local-changed');
+      const createdAt = new Date().toISOString();
+      const result = await (await transport(p)).write({ format: FORMAT, createdAt, checksum, data }, expected);
+      const latest = await readLocal();
+      const latestChecksum = latest ? await checksumFor(latest) : '';
+      await savePreferences({ lastSyncChecksum: checksum, lastSyncedAt: Date.now() });
+      return { ...base(await loadPreferences()), ok: true, action: 'pushed', state: latestChecksum === checksum ? 'synced' : 'local-newer', localMeta: summarize(latest), remoteMeta: summarize(data, createdAt), remoteIntegrity: 'verified', remoteConflict: false, remoteVersions: versionViews(result), expected: { ...expected, remoteExists: true, etag: result.etag, checksum, localChecksum: latestChecksum } };
+    } catch (error) { return errorResult(error); }
+  }
+  async function pullInternal(value) {
+    try {
+      const p = await loadPreferences(); if (!isCloud(p)) fail('not-configured');
+      const expected = expectedFor(value, p);
+      const connection = await transport(p);
+      const remote = await connection.read();
+      if (!remote) fail('invalid-remote');
+      if (!expected.remoteExists || remote.checksum !== expected.checksum || remote.etag !== expected.etag) fail('conflict');
+      let chosen = remote;
+      if (p.provider === 'b2') {
+        if (remote.conflict && !value?.remoteVersion) fail('b2-version-required');
+        if (value?.remoteVersion) {
+          chosen = remote.versions.find(version => version.id === value.remoteVersion);
+          if (!chosen) fail('conflict');
+        }
+      }
+      const current = await readLocal();
+      if (current && !isLearningData(current)) fail('invalid-local');
+      const currentChecksum = current ? await checksumFor(current) : '';
+      if (currentChecksum !== expected.localChecksum) fail('local-changed');
+      if (current && !await backupLocal(current)) fail('backup-failed');
+      let resolved = remote;
+      if (remote.conflict) {
+        const latest = await readLocal();
+        if ((latest ? await checksumFor(latest) : '') !== currentChecksum) fail('local-changed');
+        resolved = await connection.write({ format: FORMAT, createdAt: new Date().toISOString(), checksum: chosen.checksum, data: chosen.data }, expected);
+      }
+      // 写入适配器在同一存储操作内复验摘要，防止备份或网络请求期间的新保存被覆盖。
+      await writeLocal(chosen.data, currentChecksum);
+      await clearSession();
+      await savePreferences({ lastSyncChecksum: chosen.checksum, lastSyncedAt: Date.now() });
+      return { ...base(await loadPreferences()), ok: true, action: 'pulled', state: 'synced', data: chosen.data, localMeta: summarize(chosen.data), remoteMeta: chosen.meta, remoteIntegrity: 'verified', remoteConflict: false, remoteVersions: versionViews(resolved) };
+    } catch (error) { return errorResult(error); }
+  }
+  async function autoSync(allowPull = true) {
+    return exclusive(async () => {
+      const p = await loadPreferences();
+      if (!isCloud(p) || !base(p).configured || p.syncAuto === false) return { ...base(p), ok: true, action: 'disabled', state: 'disabled' };
+      const s = await status(); if (s.state === 'error') return s;
+      if (['local-only', 'local-newer'].includes(s.state)) return pushInternal({ expected: s.expected });
+      if (s.state === 'remote-newer') return allowPull ? pullInternal({ expected: s.expected }) : { ...s, ok: true, action: 'remote-pending' };
+      if (['synced', 'empty'].includes(s.state)) return { ...s, ok: true, action: 'none' };
+      return { ...s, ok: false, action: s.state };
+    });
+  }
+  return { preferences, configure, testConnection, status, push: value => exclusive(() => pushInternal(value)), pull: value => exclusive(() => pullInternal(value)), autoSync,
+    setAuto: enabled => exclusive(async () => { await savePreferences({ syncAuto: !!enabled }); return status(); }) };
+}
+module.exports = { normalizeConfig, createFetchRequest, createCapacitorRequest, createWebDavTransport, createSyncController, verifyEnvelope, summarize };

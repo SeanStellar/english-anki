@@ -1,4 +1,5 @@
 (function () {
+  document.body.classList.add('mobile-app');
   var native = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
   if (!native) return;
 
@@ -7,17 +8,20 @@
   var appPlugin = plugins.App;
 
   if (screenOrientation) {
-    var locked = false;
+    var locked = null;
     var pending = false;
 
     var syncOrientation = function () {
       var study = document.body.classList.contains('study-mode');
-      if (study === locked || pending) return;
+      var settings = document.body.classList.contains('settings-open');
+      var target = settings ? 'unlocked' : study ? 'landscape' : 'portrait';
+      if (target === locked || pending) return;
       pending = true;
-      var target = study ? 'landscape' : 'portrait';
-      screenOrientation.lock({ orientation: target }).then(function () {
-        locked = study;
+      var operation = settings ? screenOrientation.unlock() : screenOrientation.lock({ orientation: target });
+      operation.then(function () {
+        locked = target;
         pending = false;
+        syncOrientation();
       }).catch(function () {
         pending = false;
       });
@@ -78,6 +82,7 @@
 
   if (appPlugin) {
     appPlugin.addListener('backButton', function () {
+      if (typeof window.handleSettingsBack === 'function' && window.handleSettingsBack()) return;
       var openModal = document.querySelector('.modal-backdrop.open');
       if (openModal) {
         var close = openModal.querySelector('.modal-close');

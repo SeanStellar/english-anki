@@ -33,4 +33,15 @@ function validateUpdateManifest(value) {
   return { version, downloadUrl, sha256, notes: String(value.notes || '').slice(0, 4000) };
 }
 
-module.exports = { compareVersions, syncStateFor, validateUpdateManifest };
+async function verifyEnvelope(payload, checksumFor, isLearningData) {
+  if (payload?.format !== 'english-anki-backup-v2' || !isLearningData(payload.data) || !/^[a-f0-9]{64}$/.test(payload.checksum || '')) throw new Error('invalid-remote');
+  const checksum = await checksumFor(payload.data);
+  if (!checksum || checksum !== payload.checksum) throw new Error('invalid-remote');
+  return { data: payload.data, checksum, modifiedAt: Date.parse(payload.createdAt) || 0, integrity: 'verified', meta: summarize(payload.data, payload.createdAt) };
+}
+
+function summarize(data, createdAt = '') {
+  return data ? { version: Number(data.version) || 0, learned: Object.values(data.cards || {}).filter(card => card?.reps).length, reviews: data.logs.length, customWords: (data.customWords || []).length, createdAt } : null;
+}
+
+module.exports = { compareVersions, syncStateFor, validateUpdateManifest, verifyEnvelope, summarize };

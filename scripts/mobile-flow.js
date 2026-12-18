@@ -19,7 +19,7 @@ async function assertNoOverflow(page, label) {
   const metrics = await page.evaluate(() => {
     const vw = window.innerWidth;
     const offenders = [];
-    for (const el of document.querySelectorAll('.main-content *')) {
+    for (const el of document.querySelectorAll('.main-content *, #settingsModal *')) {
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.right > vw + 1) {
         const style = getComputedStyle(el);
@@ -142,12 +142,19 @@ async function main() {
   await page.click('#settingsBtn');
   await page.waitForTimeout(600);
   const settingsOpen = await page.evaluate(() => document.querySelector('#settingsModal')?.classList.contains('open'));
-  if (settingsOpen) {
-    await shot(page, 'flow-06-settings');
-    await assertNoOverflow(page, '设置弹窗');
-    await page.click('#settingsModal .modal-close');
-    await page.waitForTimeout(300);
-  }
+  check('整屏设置已打开', settingsOpen);
+  if (!settingsOpen) throw new Error('设置入口未打开设置页面');
+  const settingsBounds = await page.locator('#settingsModal > .modal').evaluate(element => {
+    const rect = element.getBoundingClientRect();
+    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, vw: innerWidth, vh: innerHeight };
+  });
+  check('手机设置占满视口', Math.abs(settingsBounds.x) <= 1 && Math.abs(settingsBounds.y) <= 1
+    && Math.abs(settingsBounds.width - settingsBounds.vw) <= 1
+    && Math.abs(settingsBounds.height - settingsBounds.vh) <= 1, JSON.stringify(settingsBounds));
+  await shot(page, 'flow-06-settings');
+  await assertNoOverflow(page, '整屏设置页');
+  await page.click('#settingsModal .modal-close');
+  await page.waitForTimeout(300);
 
   await page.click('.nav-item[data-route="library"]');
   await page.waitForTimeout(800);

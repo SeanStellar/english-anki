@@ -1,3 +1,46 @@
+/* 设置拥有独立整屏布局，不继承普通弹窗的高度与滚动限制。 */
+#settingsModal.settings-screen { inset: 0; padding: 0; }
+#settingsModal.settings-screen .settings-shell { width: 100%; height: calc(100dvh / var(--app-zoom-factor, 1)); max-height: none; padding: 0; border-radius: 0; overflow: hidden; }
+#settingsModal.settings-screen .settings-header { gap: 10px; padding: calc(12px + env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 12px max(14px, env(safe-area-inset-left)); }
+#settingsModal.settings-screen .settings-content { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
+#settingsModal.settings-screen .settings-nav { padding-left: max(14px, env(safe-area-inset-left)); }
+@media (max-width: 759px), (orientation: portrait) {
+  #settingsModal.settings-screen .settings-header { gap: 8px; }
+  #settingsModal.settings-screen .settings-header h2 { font-size: 18px; }
+  #settingsModal.settings-screen .settings-header .eyebrow, #settingsModal.settings-screen #settingsSaveStatus, #settingsModal.settings-screen .settings-header .modal-close { display: none; }
+  #settingsModal.settings-screen .settings-header-actions { gap: 0; }
+  #settingsModal.settings-screen .settings-header button { min-height: 44px; padding-inline: 12px; }
+  #settingsModal.settings-screen .settings-body { display: block; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+  #settingsModal.settings-screen .settings-nav { min-height: 100%; border-right: 0; padding: 22px max(16px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
+  #settingsModal.settings-screen .settings-nav button { padding: 20px 36px 20px 16px; border-color: var(--line); margin-bottom: 12px; background: var(--solid); }
+  #settingsModal.settings-screen .settings-nav button[aria-current="page"] { background: var(--solid); color: var(--ink); border-color: var(--line); }
+  #settingsModal.settings-screen .settings-nav button b { font-size: 16px; }
+  #settingsModal.settings-screen .settings-nav button small { font-size: 12px; }
+  #settingsModal.settings-screen .settings-content { display: none; overflow: visible; padding: 24px max(18px, env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left)); }
+  #settingsModal.settings-screen.settings-detail .settings-nav { display: none; }
+  #settingsModal.settings-screen.settings-detail .settings-content { display: block; }
+  #settingsModal.settings-screen .settings-page-heading h3 { font-size: 24px; }
+  #settingsModal.settings-screen .setting-row { gap: 14px; flex-wrap: wrap; padding-block: 18px; }
+  #settingsModal.settings-screen .setting-row:not(.switch-row) > span:first-child { flex-basis: 100%; }
+  #settingsModal.settings-screen .setting-row small { font-size: 12px; }
+  #settingsModal.settings-screen .setting-control { max-width: 100%; justify-content: flex-start; }
+  #settingsModal.settings-screen .setting-row select { width: 100%; min-height: 44px; font-size: 14px; }
+  #settingsModal.settings-screen .setting-control select { width: auto; max-width: calc(100vw - 160px); }
+  #settingsModal.settings-screen .setting-row input[type=url] { width: 100%; min-height: 44px; }
+  #settingsModal.settings-screen .form-field input { font-size: 16px; }
+  #settingsModal.settings-screen .sync-summary { padding: 16px; gap: 14px; }
+  #settingsModal.settings-screen .sync-panel { grid-template-columns: minmax(0, 1fr); }
+  #settingsModal.settings-screen .backup-item { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  #settingsModal.settings-screen .backup-item time { grid-column: 1; }
+  #settingsModal.settings-screen .backup-item > span, #settingsModal.settings-screen .backup-item .backup-integrity { grid-column: 1; }
+  #settingsModal.settings-screen .backup-item > button { grid-column: 2; grid-row: 1 / 4; }
+  #settingsModal.settings-screen .backup-head { align-items: flex-start; }
+}
+@media (min-width: 760px) and (orientation: landscape) {
+  #settingsModal.settings-screen .settings-body { grid-template-columns: 210px minmax(0, 1fr); }
+  #settingsModal.settings-screen .settings-content { padding: 22px max(24px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) 24px; }
+}
+
 @font-face {
   font-family: "AnkiIPA";
   src: url("ipa-subset.woff2") format("woff2");

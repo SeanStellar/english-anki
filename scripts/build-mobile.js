@@ -8,7 +8,7 @@ const OUT = path.join(ROOT, 'mobile-web');
 const SCENES_CACHE = path.join(ROOT, 'build', 'mobile-scenes');
 const SCENES_SRC = path.join(RENDERER, 'assets', 'memory-scenes');
 
-const FORCE_FILES = ['app.js', 'styles.css', 'aurora-theme.css', 'home-refinement.css'];
+const FORCE_FILES = ['app.js', 'styles.css', 'aurora-theme.css', 'home-refinement.css', 'settings.css'];
 
 function dirSize(dir) {
   let total = 0;
@@ -38,6 +38,15 @@ function copyDir(src, dest, { force = false } = {}) {
 
 function main() {
   const startedAt = Date.now();
+  // android/ 是生成目录，插件源码随项目保存在 mobile/native，重建后仍可注册。
+  const androidProject = path.join(ROOT, 'android');
+  if (fs.existsSync(androidProject)) {
+    const nativeDirectory = path.join(androidProject, 'app', 'src', 'main', 'java', 'com', 'englishanki', 'app');
+    fs.mkdirSync(nativeDirectory, { recursive: true });
+    for (const file of ['MainActivity.java', 'SyncCredentialsPlugin.java']) {
+      fs.copyFileSync(path.join(ROOT, 'mobile', 'native', file), path.join(nativeDirectory, file));
+    }
+  }
   fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(OUT, { recursive: true });
 

@@ -1,10 +1,11 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, screen, safeStorage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const zlib = require('node:zlib');
 const { createBackupEnvelope, inspectBackupPayload, checksumFor, isLearningData } = require('./backup-utils');
 const { compareVersions, syncStateFor, validateUpdateManifest } = require('./integration-utils');
+const { createSyncController, createFetchRequest, summarize } = require('./sync-webdav');
 
 function prepareDataDirectory() {
   // Pin the installed-build data directory so upgrades and install-path changes
@@ -145,6 +146,15 @@ function integrationPreferencesFile() {
 function readIntegrationPreferences() {
   const saved = readJsonFile(integrationPreferencesFile()) || {};
   return {
+    provider: saved.provider === 'b2' ? 'b2' : saved.provider === 'webdav' ? 'webdav' : 'folder',
+    endpoint: typeof saved.endpoint === 'string' ? saved.endpoint : '',
+    username: typeof saved.username === 'string' ? saved.username : '',
+    bucketId: typeof saved.bucketId === 'string' ? saved.bucketId : '',
+    keyId: typeof saved.keyId === 'string' ? saved.keyId : '',
+    prefix: typeof saved.prefix === 'string' ? saved.prefix : '',
+    connectionId: typeof saved.connectionId === 'string' ? saved.connectionId : '',
+    lastSyncedAt: Number(saved.lastSyncedAt) || 0,
+    webdavSecret: typeof saved.webdavSecret === 'string' ? saved.webdavSecret : '',
     syncDirectory: saved.syncDirectory && path.isAbsolute(saved.syncDirectory) ? path.resolve(saved.syncDirectory) : '',
     syncAuto: saved.syncAuto !== false,
     lastSyncChecksum: typeof saved.lastSyncChecksum === 'string' ? saved.lastSyncChecksum : '',
@@ -185,72 +195,105 @@ function localDataSnapshot() {
   return { data, checksum: checksumFor(data), modifiedAt };
 }
 
-function syncStatus() {
+function folderSyncStatus() {
   const preferences = readIntegrationPreferences();
   const local = localDataSnapshot();
   const remote = inspectSyncFile(syncDataFile(preferences.syncDirectory));
   const state = syncStateFor({
-    configured: !!preferences.syncDirectory,
-    remoteExists: !!remote,
-    remoteValid: !!remote?.valid,
-    localExists: !!local.data,
-    localChecksum: local.checksum,
-    remoteChecksum: remote?.checksum || '',
+    configured: !!preferences.syncDirectory, remoteExists: !!remote, remoteValid: !!remote?.valid,
+    localExists: !!local.data, localChecksum: local.checksum, remoteChecksum: remote?.checksum || '',
     lastSyncChecksum: preferences.lastSyncChecksum
   });
   return {
-    configured: !!preferences.syncDirectory,
-    directory: preferences.syncDirectory,
-    auto: preferences.syncAuto,
-    state,
-    localModifiedAt: local.modifiedAt,
-    remoteModifiedAt: remote?.modifiedAt || 0,
-    remoteIntegrity: remote?.integrity || '',
-    remoteMeta: remote?.meta || null
+    configured: !!preferences.syncDirectory, provider: 'folder', directory: preferences.syncDirectory,
+    auto: preferences.syncAuto, state, localModifiedAt: local.modifiedAt, remoteModifiedAt: remote?.modifiedAt || 0,
+    remoteIntegrity: remote?.integrity || '', localMeta: local.data && isLearningData(local.data) ? summarize(local.data) : null,
+    remoteMeta: remote?.meta || null, lastSyncedAt: preferences.lastSyncedAt
   };
 }
 
-function pushSyncData() {
+const webdavSync = createSyncController({
+  loadPreferences: async () => readIntegrationPreferences(),
+  savePreferences: async patch => { writeIntegrationPreferences(patch); },
+  credentials: {
+    async get(key) {
+      const encrypted = readIntegrationPreferences().webdavSecret;
+      if (!encrypted) return '';
+      if (!safeStorage.isEncryptionAvailable()) throw new Error('credential-unavailable');
+      try {
+        const secret = JSON.parse(safeStorage.decryptString(Buffer.from(encrypted, 'base64')));
+        return secret.key === key ? secret.password : '';
+      } catch { throw new Error('credential-unavailable'); }
+    },
+    async set(password, key) {
+      if (!safeStorage.isEncryptionAvailable()) throw new Error('credential-unavailable');
+      const webdavSecret = safeStorage.encryptString(JSON.stringify({ key, password })).toString('base64');
+      writeIntegrationPreferences({ webdavSecret });
+    }
+  },
+  readLocal: async () => {
+    if (fs.existsSync(dataFile())) {
+      const data = readJsonFile(dataFile());
+      if (!isLearningData(data)) throw new Error('invalid-local');
+      return data;
+    }
+    return null;
+  },
+  backupLocal: async () => !!createBackup(),
+  writeLocal: async (data, expectedChecksum) => {
+    const current = localDataSnapshot();
+    if (current.checksum !== expectedChecksum) throw new Error('local-changed');
+    writeData(data);
+  },
+  clearSession: async () => { try { fs.unlinkSync(sessionFile()); } catch (error) { if (error.code !== 'ENOENT') throw error; } },
+  checksumFor, isLearningData, request: createFetchRequest(), credentialStorage: 'encrypted'
+});
+
+async function syncPreferences() { return webdavSync.preferences(); }
+async function configureSync(config) {
+  const result = await webdavSync.configure(config);
+  if (result.ok === false) return result;
+  return config?.provider === 'folder' ? folderSyncStatus() : result;
+}
+async function syncStatus() {
+  return ['webdav', 'b2'].includes(readIntegrationPreferences().provider) ? webdavSync.status() : folderSyncStatus();
+}
+async function pushSyncData(options) {
+  if (['webdav', 'b2'].includes(readIntegrationPreferences().provider)) return webdavSync.push(options);
   try {
     const preferences = readIntegrationPreferences();
     const local = localDataSnapshot();
-    if (!preferences.syncDirectory || !local.data) return { ok: false, error: 'not-configured', ...syncStatus() };
+    if (!preferences.syncDirectory || !local.data) return { ok: false, error: 'not-configured', ...folderSyncStatus() };
     fs.mkdirSync(preferences.syncDirectory, { recursive: true });
-    const envelope = createBackupEnvelope(local.data);
-    envelope.device = os.hostname();
+    const envelope = createBackupEnvelope(local.data); envelope.device = os.hostname();
     writeJsonAtomic(syncDataFile(preferences.syncDirectory), envelope);
-    writeIntegrationPreferences({ lastSyncChecksum: local.checksum });
-    return { ok: true, action: 'pushed', ...syncStatus() };
-  } catch (error) {
-    return { ok: false, error: error.message, ...syncStatus() };
-  }
+    writeIntegrationPreferences({ lastSyncChecksum: local.checksum, lastSyncedAt: Date.now() });
+    return { ok: true, action: 'pushed', ...folderSyncStatus() };
+  } catch (error) { return { ok: false, error: error.message, ...folderSyncStatus() }; }
 }
-
-function pullSyncData() {
+async function pullSyncData(options) {
+  if (['webdav', 'b2'].includes(readIntegrationPreferences().provider)) return webdavSync.pull(options);
   try {
     const preferences = readIntegrationPreferences();
     const remote = inspectSyncFile(syncDataFile(preferences.syncDirectory));
-    if (!remote?.valid) return { ok: false, error: 'invalid-remote', ...syncStatus() };
-    const dataPath = dataFile();
-    const current = readJsonFile(dataPath);
+    if (!remote?.valid) return { ok: false, error: 'invalid-remote', ...folderSyncStatus() };
+    const dataPath = dataFile(); const current = readJsonFile(dataPath);
     if (fs.existsSync(dataPath) && (!current || !isLearningData(current))) {
       if (!corruptDataBackup) corruptDataBackup = quarantineCorruptDataFile(dataPath);
+      if (!corruptDataBackup) return { ok: false, error: 'backup-failed', ...folderSyncStatus() };
     }
-    if (current && isLearningData(current) && !createBackup()) return { ok: false, error: 'backup-failed', ...syncStatus() };
+    if (current && isLearningData(current) && !createBackup()) return { ok: false, error: 'backup-failed', ...folderSyncStatus() };
     writeData(remote.data);
     try { fs.unlinkSync(sessionFile()); } catch {}
-    writeIntegrationPreferences({ lastSyncChecksum: remote.checksum });
-    return { ok: true, action: 'pulled', data: remote.data, ...syncStatus() };
-  } catch (error) {
-    return { ok: false, error: error.message, ...syncStatus() };
-  }
+    writeIntegrationPreferences({ lastSyncChecksum: remote.checksum, lastSyncedAt: Date.now() });
+    return { ok: true, action: 'pulled', data: remote.data, ...folderSyncStatus() };
+  } catch (error) { return { ok: false, error: error.message, ...folderSyncStatus() }; }
 }
-
-function autoSyncData(allowPull = true) {
-  const status = syncStatus();
+async function autoSyncData(allowPull = true) {
+  if (['webdav', 'b2'].includes(readIntegrationPreferences().provider)) return webdavSync.autoSync(allowPull);
+  const status = folderSyncStatus();
   if (!status.configured || !status.auto) return { ok: true, action: 'disabled', ...status };
-  if (status.state === 'local-only') return pushSyncData();
-  if (status.state === 'local-newer') return pushSyncData();
+  if (status.state === 'local-only' || status.state === 'local-newer') return pushSyncData();
   if (status.state === 'remote-newer') return allowPull ? pullSyncData() : { ok: true, action: 'remote-pending', ...status };
   if (status.state === 'synced' || status.state === 'empty') return { ok: true, action: 'none', ...status };
   return { ok: false, action: status.state, ...status };
@@ -590,10 +633,12 @@ function sessionFile() {
   return path.join(app.getPath('userData'), 'study-session.json');
 }
 
-function finishWindowClose() {
+async function finishWindowClose() {
   clearTimeout(closeFlushTimer);
   closeFlushTimer = null;
   if (closeAllowed) return;
+  // 先等待有界限的安全推送，避免进程退出中断原生请求。
+  try { await autoSyncData(false); } catch {}
   closeAllowed = true;
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
 }
@@ -653,7 +698,6 @@ function createWindow() {
       }
       return;
     }
-    autoSyncData(false);
     createBackup();
     saveWindowState(mainWindow);
   });
@@ -670,8 +714,8 @@ if (hasSingleInstanceLock) {
     mainWindow.focus();
   });
 
-  app.whenReady().then(() => {
-    autoSyncData(true);
+  app.whenReady().then(async () => {
+    await autoSyncData(true);
     createWindow();
     syncTimer = setInterval(() => autoSyncData(false), 5 * 60 * 1000);
     const preferences = readIntegrationPreferences();
@@ -758,6 +802,9 @@ ipcMain.handle('data:restore-backup', (_event, name) => {
     return null;
   }
 });
+ipcMain.handle('sync:preferences', () => syncPreferences());
+ipcMain.handle('sync:configure', (_event, config) => configureSync(config));
+ipcMain.handle('sync:test-connection', (_event, config) => webdavSync.testConnection(config));
 ipcMain.handle('sync:status', () => syncStatus());
 ipcMain.handle('sync:choose-directory', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
@@ -768,19 +815,24 @@ ipcMain.handle('sync:choose-directory', async () => {
   if (result.canceled || !result.filePaths[0]) return null;
   const directory = path.resolve(result.filePaths[0]);
   fs.mkdirSync(directory, { recursive: true });
-  writeIntegrationPreferences({ syncDirectory: directory, lastSyncChecksum: '' });
+  const configured = await configureSync({ provider: 'folder' });
+  if (configured.ok === false) return configured;
+  writeIntegrationPreferences({ provider: 'folder', syncDirectory: directory, syncAuto: false, lastSyncChecksum: '', lastSyncedAt: 0, connectionId: `${Date.now()}-${Math.random()}` });
   return syncStatus();
 });
-ipcMain.handle('sync:reset-directory', () => {
-  writeIntegrationPreferences({ syncDirectory: '', lastSyncChecksum: '' });
+ipcMain.handle('sync:reset-directory', async () => {
+  const configured = await configureSync({ provider: 'folder' });
+  if (configured.ok === false) return configured;
+  writeIntegrationPreferences({ provider: 'folder', syncDirectory: '', syncAuto: false, lastSyncChecksum: '', lastSyncedAt: 0, connectionId: `${Date.now()}-${Math.random()}` });
   return syncStatus();
 });
 ipcMain.handle('sync:set-auto', (_event, enabled) => {
+  if (['webdav', 'b2'].includes(readIntegrationPreferences().provider)) return webdavSync.setAuto(enabled);
   writeIntegrationPreferences({ syncAuto: !!enabled });
   return syncStatus();
 });
-ipcMain.handle('sync:push', () => pushSyncData());
-ipcMain.handle('sync:pull', () => pullSyncData());
+ipcMain.handle('sync:push', (_event, options) => pushSyncData(options));
+ipcMain.handle('sync:pull', (_event, options) => pullSyncData(options));
 ipcMain.handle('sync:auto', () => autoSyncData(true));
 ipcMain.handle('update:status', () => {
   const preferences = readIntegrationPreferences();

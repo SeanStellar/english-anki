@@ -59,6 +59,8 @@
       "apkg-export.js",
       "backup-utils.js",
       "integration-utils.js",
+      "sync-webdav.js",
+      "sync-b2.js",
       "package.json",
       "LICENSE",
       "LICENSE-ASSETS.md",
