@@ -215,6 +215,15 @@ function folderSyncStatus() {
   };
 }
 
+function sendSyncProgress(payload) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try { mainWindow.webContents.send('sync:progress', payload); } catch {}
+}
+
+function isFolderConfigured(preferences) {
+  return !['webdav', 'b2', 'onedrive'].includes(preferences.provider) && !!preferences.syncDirectory;
+}
+
 const webdavSync = createSyncController({
   loadPreferences: async () => readIntegrationPreferences(),
   savePreferences: async patch => { writeIntegrationPreferences(patch); },
@@ -249,10 +258,21 @@ const webdavSync = createSyncController({
     writeData(data);
   },
   clearSession: async () => { try { fs.unlinkSync(sessionFile()); } catch (error) { if (error.code !== 'ENOENT') throw error; } },
-  checksumFor, isLearningData, request: createFetchRequest(), credentialStorage: 'encrypted'
+  checksumFor, isLearningData, request: createFetchRequest(), credentialStorage: 'encrypted',
+  onProgress: payload => {
+    if (payload.context === 'background') return;
+    sendSyncProgress(payload);
+  }
 });
 
-async function syncPreferences() { return webdavSync.preferences(); }
+async function syncPreferences() {
+  const prefs = await webdavSync.preferences();
+  const raw = readIntegrationPreferences();
+  const configured = ['webdav', 'b2', 'onedrive'].includes(raw.provider)
+    ? !!prefs.configured
+    : !!raw.syncDirectory;
+  return { ...prefs, configured };
+}
 async function configureSync(config) {
   const result = await webdavSync.configure(config);
   if (result.ok === false) return result;
@@ -292,14 +312,47 @@ async function pullSyncData(options) {
     return { ok: true, action: 'pulled', data: remote.data, ...folderSyncStatus() };
   } catch (error) { return { ok: false, error: error.message, ...folderSyncStatus() }; }
 }
-async function autoSyncData(allowPull = true) {
-  if (['webdav', 'b2', 'onedrive'].includes(readIntegrationPreferences().provider)) return webdavSync.autoSync(allowPull);
+async function autoSyncData(allowPull = true, options = {}) {
+  const context = typeof options?.context === 'string' ? options.context : 'manual';
+  const emit = payload => {
+    if (context === 'background') return;
+    sendSyncProgress({ active: payload.active !== false, context, provider: 'folder', ...payload });
+  };
+  if (['webdav', 'b2', 'onedrive'].includes(readIntegrationPreferences().provider)) {
+    return webdavSync.autoSync(allowPull, { context });
+  }
+  const initial = readIntegrationPreferences();
+  if (!isFolderConfigured(initial) || !initial.syncAuto) return { ok: true, action: 'disabled', ...folderSyncStatus() };
+  emit({ phase: 'checking', label: '正在检查同步文件夹…', percent: 25, step: 1, totalSteps: 3 });
   const status = folderSyncStatus();
   if (!status.configured || !status.auto) return { ok: true, action: 'disabled', ...status };
-  if (status.state === 'local-only' || status.state === 'local-newer') return pushSyncData();
-  if (status.state === 'remote-newer') return allowPull ? pullSyncData() : { ok: true, action: 'remote-pending', ...status };
-  if (status.state === 'synced' || status.state === 'empty') return { ok: true, action: 'none', ...status };
-  return { ok: false, action: status.state, ...status };
+  let result;
+  if (status.state === 'local-only' || status.state === 'local-newer') {
+    emit({ phase: 'uploading', label: '正在写入同步文件夹…', percent: 70, step: 2, totalSteps: 3 });
+    result = await pushSyncData();
+  } else if (status.state === 'remote-newer') {
+    if (allowPull) {
+      emit({ phase: 'backing-up', label: '正在备份并导入同步文件夹进度…', percent: 70, step: 2, totalSteps: 3 });
+      result = await pullSyncData();
+    } else {
+      result = { ok: true, action: 'remote-pending', ...status };
+    }
+  } else if (status.state === 'synced' || status.state === 'empty') {
+    result = { ok: true, action: 'none', ...status };
+  } else {
+    result = { ok: false, action: status.state, ...status };
+  }
+  const phase = result.action === 'conflict' || result.state === 'conflict' ? 'conflict'
+    : result.ok === false || result.state === 'error' ? 'error'
+      : 'done';
+  const label = phase === 'conflict' ? '检测到同步冲突，未覆盖数据'
+    : phase === 'error' ? '同步未完成'
+      : result.action === 'pushed' ? '本机进度已同步到文件夹'
+        : result.action === 'pulled' ? '已同步文件夹最新进度'
+          : result.action === 'remote-pending' ? '同步文件夹有新进度，将在下次打开时拉取'
+            : '本机与同步文件夹已一致';
+  emit({ active: false, phase, label, percent: 100, ...(result.error ? { error: result.error } : {}) });
+  return result;
 }
 
 const GITHUB_RELEASES_PAGE = 'https://github.com/SeanStellar/english-anki/releases/latest';
@@ -636,12 +689,11 @@ function sessionFile() {
   return path.join(app.getPath('userData'), 'study-session.json');
 }
 
-async function finishWindowClose() {
+async function finishWindowClose(skipSync = false) {
   clearTimeout(closeFlushTimer);
   closeFlushTimer = null;
   if (closeAllowed) return;
-  // 先等待有界限的安全推送，避免进程退出中断原生请求。
-  try { await autoSyncData(false); } catch {}
+  if (skipSync) webdavSync.cancelActive();
   closeAllowed = true;
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
 }
@@ -717,10 +769,9 @@ if (hasSingleInstanceLock) {
     mainWindow.focus();
   });
 
-  app.whenReady().then(async () => {
-    await autoSyncData(true);
+  app.whenReady().then(() => {
     createWindow();
-    syncTimer = setInterval(() => autoSyncData(false), 5 * 60 * 1000);
+    syncTimer = setInterval(() => autoSyncData(false, { context: 'background' }), 5 * 60 * 1000);
     const preferences = readIntegrationPreferences();
     if (preferences.autoUpdateCheck && Date.now() - preferences.lastUpdateCheck > 24 * 60 * 60 * 1000) checkForUpdates();
     app.on('activate', () => {
@@ -838,7 +889,15 @@ ipcMain.handle('sync:set-auto', (_event, enabled) => {
 });
 ipcMain.handle('sync:push', (_event, options) => pushSyncData(options));
 ipcMain.handle('sync:pull', (_event, options) => pullSyncData(options));
-ipcMain.handle('sync:auto', () => autoSyncData(true));
+ipcMain.handle('sync:auto', (_event, options) => {
+  const allowPull = options?.allowPull !== false;
+  const context = typeof options?.context === 'string' ? options.context : 'manual';
+  return autoSyncData(allowPull, { context });
+});
+ipcMain.handle('sync:cancel', () => {
+  webdavSync.cancelActive();
+  return true;
+});
 ipcMain.handle('update:status', () => {
   const preferences = readIntegrationPreferences();
   return {
@@ -930,9 +989,14 @@ ipcMain.handle('data:export-apkg', async (_event, payload) => {
     exportingApkg = false;
   }
 });
-ipcMain.on('app:flush-done', () => {
+ipcMain.on('app:flush-done', (_event, payload) => {
   if (!closeFlushPending) return;
-  finishWindowClose();
+  if (payload?.waitForSync) {
+    clearTimeout(closeFlushTimer);
+    closeFlushTimer = null;
+    return;
+  }
+  finishWindowClose(!!payload?.skipSync);
 });
 ipcMain.on('app:flush-failed', () => cancelWindowClose());
 ipcMain.on('window:minimize', () => mainWindow?.minimize());

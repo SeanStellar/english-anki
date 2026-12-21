@@ -353,6 +353,38 @@ test('未保存检测支持复原输入，且不在快照中保存密码', () =>
   assert.equal('cloudSyncPasswordInput' in api.settingsValues(), false);
 });
 
+test('同步进度条存在且独立于弹窗，未启用自动同步时不阻塞启动与退出', async () => {
+  assert.ok(html.includes('id="syncProgressOverlay"'));
+  assert.ok(html.includes('id="syncProgressFill"'));
+  assert.ok(html.includes('id="syncProgressSkipBtn"'));
+  const overlayTag = html.match(/<div[^>]*id="syncProgressOverlay"[^>]*>/)[0];
+  assert.doesNotMatch(overlayTag, /modal-backdrop/);
+  assert.match(overlayTag, /\bhidden\b/);
+
+  const x = controls();
+  x.$('#syncProgressOverlay').hidden = true;
+  let calledAuto = 0;
+  let confirmCalls = 0;
+  const api = functions(['runStartupSync', 'runCloseSyncFlow'], {
+    ...x,
+    syncProgressUI: { startupSkipped: false, closeInProgress: false, hideTimer: 0 },
+    isMobileSettings: () => false,
+    window: {
+      englishAnki: {
+        syncPreferences: async () => ({ configured: false, auto: false, provider: 'b2' }),
+        autoSyncData: async () => { calledAuto++; return { ok: true }; },
+        confirmClose: () => { confirmCalls++; }
+      }
+    }
+  });
+  await api.runStartupSync();
+  assert.equal(calledAuto, 0);
+  assert.equal(x.$('#syncProgressOverlay').hidden, true);
+  await api.runCloseSyncFlow();
+  assert.equal(calledAuto, 0);
+  assert.equal(confirmCalls, 1);
+});
+
 test('HTTP 和带内嵌凭据的 WebDAV URL 被拒绝，不把密码误放进地址', () => {
   const x = controls();
   x.$('#cloudSyncProviderInput').value = 'webdav'; x.$('#cloudSyncUsernameInput').value = 'user';

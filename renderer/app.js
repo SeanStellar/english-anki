@@ -4187,6 +4187,271 @@ function bindEvents() {
   });
 }
 
+function syncProviderLabel(provider) {
+  if (provider === 'b2') return 'Backblaze B2';
+  if (provider === 'webdav') return 'WebDAV';
+  if (provider === 'onedrive') return 'OneDrive';
+  return '同步文件夹';
+}
+
+function syncErrorLabel(code) {
+  const map = {
+    timeout: '网络请求超时',
+    'network-error': '网络连接失败',
+    'b2-permission': 'B2 密钥权限不足',
+    'invalid-b2-response': 'B2 服务响应异常',
+    'b2-version-required': '存在多个云端版本，请在设置中选择',
+    'onedrive-auth-required': 'OneDrive 授权已失效，请重新登录',
+    'onedrive-permission': 'OneDrive 权限不足',
+    'credential-unavailable': '无法读取系统加密凭据',
+    'invalid-remote': '云端数据校验失败',
+    'backup-failed': '本机备份失败',
+    'local-changed': '本机数据已变化',
+    busy: '正在执行其他同步任务',
+    cancelled: '已跳过本次同步'
+  };
+  if (map[code]) return map[code];
+  if (/^http-\d{3}$/.test(code || '')) return `云端返回 HTTP ${code.slice(5)}`;
+  return code || '请检查网络与同步配置';
+}
+
+const syncProgressUI = {
+  timer: 0,
+  hideTimer: 0,
+  startedAt: 0,
+  lastStepAt: 0,
+  lastLabel: '',
+  context: '',
+  percent: 0,
+  active: false,
+  onSkip: null,
+  startupSkipped: false,
+  closeInProgress: false,
+  unsubscribe: null
+};
+
+function renderSyncProgressState(payload = {}) {
+  const overlay = $('#syncProgressOverlay');
+  if (!overlay) return;
+  const phase = payload.phase || 'checking';
+  const terminal = ['done', 'conflict', 'error', 'skipped'].includes(phase);
+  const nextPercent = Math.max(syncProgressUI.percent, Math.max(0, Math.min(100, Math.round(Number(payload.percent) || 0))));
+  syncProgressUI.percent = terminal ? 100 : nextPercent;
+  const label = payload.label || '正在处理同步…';
+  if (label !== syncProgressUI.lastLabel) {
+    syncProgressUI.lastLabel = label;
+    syncProgressUI.lastStepAt = Date.now();
+    overlay.classList.remove('is-slow');
+    const hint = $('#syncProgressHint');
+    if (hint) hint.hidden = true;
+  }
+  if (payload.provider && $('#syncProgressProvider')) {
+    $('#syncProgressProvider').textContent = syncProviderLabel(payload.provider);
+  }
+  if ($('#syncProgressLabel')) $('#syncProgressLabel').textContent = label;
+  if ($('#syncProgressFill')) $('#syncProgressFill').style.width = `${syncProgressUI.percent}%`;
+  if ($('#syncProgressPercent')) $('#syncProgressPercent').textContent = `${syncProgressUI.percent}%`;
+  if ($('#syncProgressStep')) {
+    $('#syncProgressStep').textContent = terminal
+      ? (phase === 'done' ? '已完成' : phase === 'conflict' ? '检测到冲突' : phase === 'skipped' ? '已跳过' : '未完成')
+      : payload.step && payload.totalSteps ? `步骤 ${payload.step} / ${payload.totalSteps}` : '同步中…';
+  }
+  overlay.classList.toggle('is-active', !terminal);
+  overlay.classList.toggle('is-done', phase === 'done');
+  overlay.classList.toggle('is-conflict', phase === 'conflict');
+  overlay.classList.toggle('is-error', phase === 'error');
+  if (terminal) {
+    syncProgressUI.active = false;
+    clearInterval(syncProgressUI.timer);
+    syncProgressUI.timer = 0;
+  }
+}
+
+function showSyncProgress({ context = 'startup', provider = 'folder', title = '', label = '正在准备连接…', percent = 4, skipLabel = '跳过', onSkip = null } = {}) {
+  const overlay = $('#syncProgressOverlay');
+  if (!overlay) return;
+  clearTimeout(syncProgressUI.hideTimer);
+  clearInterval(syncProgressUI.timer);
+  syncProgressUI.context = context;
+  syncProgressUI.startedAt = Date.now();
+  syncProgressUI.lastStepAt = Date.now();
+  syncProgressUI.lastLabel = '';
+  syncProgressUI.percent = 0;
+  syncProgressUI.active = true;
+  syncProgressUI.onSkip = onSkip;
+  overlay.dataset.context = context;
+  overlay.classList.remove('is-slow', 'is-done', 'is-conflict', 'is-error');
+  overlay.classList.add('is-active');
+  if ($('#syncProgressTitle')) {
+    $('#syncProgressTitle').textContent = title || (context === 'exit' ? '正在同步并准备退出' : context === 'lifecycle' ? '正在同步最新进度' : '正在同步学习进度');
+  }
+  if ($('#syncProgressProvider')) $('#syncProgressProvider').textContent = syncProviderLabel(provider);
+  if ($('#syncProgressElapsed')) $('#syncProgressElapsed').textContent = '0.0s';
+  if ($('#syncProgressHint')) $('#syncProgressHint').hidden = true;
+  const skipBtn = $('#syncProgressSkipBtn');
+  if (skipBtn) {
+    skipBtn.hidden = typeof onSkip !== 'function';
+    skipBtn.textContent = skipLabel;
+    skipBtn.onclick = () => { if (typeof syncProgressUI.onSkip === 'function') syncProgressUI.onSkip(); };
+  }
+  renderSyncProgressState({ provider, phase: 'checking', label, percent });
+  overlay.hidden = false;
+  syncProgressUI.timer = setInterval(() => {
+    const now = Date.now();
+    const elapsed = ((now - syncProgressUI.startedAt) / 1000).toFixed(1);
+    if ($('#syncProgressElapsed')) $('#syncProgressElapsed').textContent = `${elapsed}s`;
+    if (syncProgressUI.active && now - syncProgressUI.lastStepAt >= 4000) {
+      overlay.classList.add('is-slow');
+      const hint = $('#syncProgressHint');
+      if (hint) {
+        hint.textContent = syncProgressUI.context === 'exit'
+          ? '网络响应较慢，仍在等待云端响应；可点击下方按钮跳过并直接退出（本机进度已保存）。'
+          : '网络响应较慢，仍在等待云端响应；可先进入应用，稍后再同步。';
+        hint.hidden = false;
+      }
+    }
+  }, 200);
+}
+
+function hideSyncProgress(delayMs = 0) {
+  clearTimeout(syncProgressUI.hideTimer);
+  const run = () => {
+    clearInterval(syncProgressUI.timer);
+    syncProgressUI.timer = 0;
+    syncProgressUI.active = false;
+    syncProgressUI.onSkip = null;
+    const overlay = $('#syncProgressOverlay');
+    if (overlay) {
+      overlay.hidden = true;
+      overlay.classList.remove('is-active', 'is-slow', 'is-done', 'is-conflict', 'is-error');
+    }
+  };
+  if (delayMs > 0) syncProgressUI.hideTimer = setTimeout(run, delayMs);
+  else run();
+}
+
+function ensureSyncProgressSubscription() {
+  if (syncProgressUI.unsubscribe || !window.englishAnki.onSyncProgress) return;
+  syncProgressUI.unsubscribe = window.englishAnki.onSyncProgress(payload => {
+    if (!payload || payload.context === 'background') return;
+    if (payload.context === 'startup' && syncProgressUI.startupSkipped) return;
+    if (payload.context === 'lifecycle' && payload.active !== false && !syncProgressUI.active) {
+      showSyncProgress({ context: 'lifecycle', provider: payload.provider, label: payload.label, percent: payload.percent });
+    }
+    if (!syncProgressUI.active && payload.active !== false) return;
+    renderSyncProgressState(payload);
+    if (payload.context === 'lifecycle' && payload.active === false) {
+      hideSyncProgress(payload.phase === 'done' ? 600 : 1400);
+    }
+  });
+}
+
+async function runStartupSync() {
+  let prefs = null;
+  try { prefs = await window.englishAnki.syncPreferences?.(); } catch {}
+  if (!prefs?.configured || !prefs?.auto) return;
+  syncProgressUI.startupSkipped = false;
+  showSyncProgress({
+    context: 'startup',
+    provider: prefs.provider,
+    title: '正在同步学习进度',
+    label: '正在连接同步服务…',
+    percent: 6,
+    skipLabel: '先用本机进入',
+    onSkip: () => {
+      syncProgressUI.startupSkipped = true;
+      window.englishAnki.cancelSync?.();
+      hideSyncProgress();
+      toast('已跳过本次启动同步，可在设置中手动同步');
+    }
+  });
+  let syncResult = null;
+  try {
+    syncResult = await window.englishAnki.autoSyncData({ allowPull: true, context: 'startup' });
+  } catch (error) {
+    syncResult = { ok: false, state: 'error', error: error?.message || 'network-error' };
+  }
+  if (syncProgressUI.startupSkipped || syncProgressUI.closeInProgress) return;
+  if (syncResult?.ok && syncResult?.action === 'pulled' && syncResult?.data) {
+    applyPulledSyncData(syncResult);
+    renderSyncProgressState({ provider: prefs.provider, phase: 'done', label: '已同步云端最新进度', percent: 100 });
+    hideSyncProgress(700);
+    toast('已同步最新学习进度');
+    return;
+  }
+  if (syncResult?.action === 'conflict' || syncResult?.state === 'conflict') {
+    renderSyncProgressState({ provider: prefs.provider, phase: 'conflict', label: '两端进度都已变化，未覆盖数据', percent: 100 });
+    hideSyncProgress(1600);
+    toast('云端与本机数据都已变化，请到设置中选择保留哪一份');
+    return;
+  }
+  if (syncResult?.ok === false || syncResult?.state === 'error') {
+    renderSyncProgressState({ provider: prefs.provider, phase: 'error', label: `同步未完成：${syncErrorLabel(syncResult?.error)}`, percent: 100 });
+    hideSyncProgress(1800);
+    return;
+  }
+  if (syncResult?.action === 'disabled') {
+    hideSyncProgress();
+    return;
+  }
+  const doneLabel = syncResult?.action === 'pushed' ? '本机进度已上传' : '本机与云端已一致';
+  renderSyncProgressState({ provider: prefs.provider, phase: 'done', label: doneLabel, percent: 100 });
+  hideSyncProgress(500);
+}
+
+async function runCloseSyncFlow() {
+  if (syncProgressUI.closeInProgress) return;
+  syncProgressUI.closeInProgress = true;
+  syncProgressUI.startupSkipped = true;
+  let prefs = null;
+  try { prefs = await window.englishAnki.syncPreferences?.(); } catch {}
+  if (!prefs?.configured || !prefs?.auto || isMobileSettings()) {
+    window.englishAnki.confirmClose();
+    return;
+  }
+  window.englishAnki.confirmClose({ waitForSync: true });
+  let closed = false;
+  const finishClose = (skipSync = false) => {
+    if (closed) return;
+    closed = true;
+    clearTimeout(syncProgressUI.hideTimer);
+    if (skipSync) window.englishAnki.cancelSync?.();
+    hideSyncProgress();
+    window.englishAnki.confirmClose({ skipSync });
+  };
+  showSyncProgress({
+    context: 'exit',
+    provider: prefs.provider,
+    title: '正在同步并准备退出',
+    label: '本机数据已保存，正在连接同步服务…',
+    percent: 6,
+    skipLabel: '跳过并直接退出',
+    onSkip: () => finishClose(true)
+  });
+  let result = null;
+  try {
+    result = await window.englishAnki.autoSyncData({ allowPull: false, context: 'exit' });
+  } catch (error) {
+    result = { ok: false, state: 'error', error: error?.message || 'network-error' };
+  }
+  if (closed) return;
+  if (result?.action === 'conflict' || result?.state === 'conflict') {
+    renderSyncProgressState({ provider: prefs.provider, phase: 'conflict', label: '两端有冲突，未覆盖数据，即将退出…', percent: 100 });
+    syncProgressUI.hideTimer = setTimeout(() => finishClose(false), 1100);
+    return;
+  }
+  if (result?.ok === false || result?.state === 'error') {
+    renderSyncProgressState({ provider: prefs.provider, phase: 'error', label: `同步未完成（${syncErrorLabel(result?.error)}），本机已保存`, percent: 100 });
+    syncProgressUI.hideTimer = setTimeout(() => finishClose(false), 1200);
+    return;
+  }
+  const doneLabel = result?.action === 'pushed' ? '已上传最新进度，正在退出…'
+    : result?.action === 'remote-pending' ? '云端有新进度（下次打开时拉取），正在退出…'
+      : '本机与云端已一致，正在退出…';
+  renderSyncProgressState({ provider: prefs.provider, phase: 'done', label: doneLabel, percent: 100 });
+  syncProgressUI.hideTimer = setTimeout(() => finishClose(false), 380);
+}
+
 async function init() {
   const [builtinPayload, releasePayload, storyPayload, overridePayload] = await Promise.all([
     window.englishAnki.loadBuiltinWords(),
@@ -4242,12 +4507,8 @@ async function init() {
     const corruptBackup = await window.englishAnki.dataCorruption?.();
     if (corruptBackup) setTimeout(() => toast(`检测到损坏的学习数据，原文件已保留为 ${corruptBackup}`), 900);
   } catch {}
-  try {
-    const syncResult = await window.englishAnki.autoSyncData();
-    if (syncResult?.data) state = normalizeState(syncResult.data);
-    if (syncResult?.action === 'conflict') setTimeout(() => toast('云端与本机数据都已变化，请到设置中选择保留哪一份'), 700);
-  } catch {}
   selectedDeck = state.selectedDeck || defaultDeckId();
+  ensureSyncProgressSubscription();
   registerMobileSyncLifecycle();
   window.englishAnki.onBeforeClose?.(() => {
     if (!isMobileSettings() && $('#settingsModal')?.classList.contains('open')) {
@@ -4260,7 +4521,7 @@ async function init() {
     Promise.resolve(window.englishAnki.saveData(state))
       .then(saved => {
         if (saved === false) throw new Error('save-failed');
-        window.englishAnki.confirmClose();
+        void runCloseSyncFlow();
       })
       .catch(() => {
         window.englishAnki.cancelClose?.();
@@ -4278,6 +4539,7 @@ async function init() {
   bindEvents();
   renderHome();
   if (!loadedState || loadedState.version !== 4) persist(false);
+  void runStartupSync();
   try {
     const update = await window.englishAnki.updateStatus();
     if (update?.result?.available) setTimeout(() => toast(`发现新版本 ${update.result.version}，可在设置中查看`), 1000);

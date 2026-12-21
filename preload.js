@@ -66,7 +66,14 @@ const api = {
   resetSyncDirectory: () => ipcRenderer.invoke('sync:reset-directory'),
   pushSyncData: options => ipcRenderer.invoke('sync:push', options),
   pullSyncData: options => ipcRenderer.invoke('sync:pull', options),
-  autoSyncData: () => ipcRenderer.invoke('sync:auto'),
+  autoSyncData: options => ipcRenderer.invoke('sync:auto', options),
+  cancelSync: () => ipcRenderer.invoke('sync:cancel'),
+  onSyncProgress: callback => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('sync:progress', listener);
+    return () => ipcRenderer.removeListener('sync:progress', listener);
+  },
   setSyncAuto: enabled => ipcRenderer.invoke('sync:set-auto', enabled),
   updateStatus: () => ipcRenderer.invoke('update:status'),
   setUpdatePreferences: preferences => ipcRenderer.invoke('update:set-preferences', preferences),
@@ -101,7 +108,7 @@ const api = {
   },
   createCard: () => createEmptyCard(new Date()),
   onBeforeClose: callback => ipcRenderer.on('app:before-close', () => callback()),
-  confirmClose: () => ipcRenderer.send('app:flush-done'),
+  confirmClose: payload => ipcRenderer.send('app:flush-done', payload),
   cancelClose: () => ipcRenderer.send('app:flush-failed'),
   window: {
     minimize: () => ipcRenderer.send('window:minimize'),

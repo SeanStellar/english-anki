@@ -161,7 +161,11 @@ async function pollOneDriveDeviceAuth({ clientId, tenant = DEFAULT_TENANT, devic
   };
 }
 
-function createOneDriveTransport({ config, request, checksumFor, isLearningData, onTokenRotated }) {
+function createOneDriveTransport({ config, request, checksumFor, isLearningData, onTokenRotated, onProgress }) {
+  const emit = payload => {
+    if (typeof onProgress !== 'function') return;
+    try { onProgress(payload); } catch {}
+  };
   const normalized = normalizeOneDriveConfig(config);
   if (!normalized.password) fail('onedrive-auth-required');
   if (typeof request !== 'function' || typeof checksumFor !== 'function' || typeof isLearningData !== 'function') fail('invalid-config');
@@ -174,6 +178,7 @@ function createOneDriveTransport({ config, request, checksumFor, isLearningData,
 
   async function ensureAccessToken() {
     if (accessToken && Date.now() < expiresAt - 60_000) return accessToken;
+    emit({ phase: 'authorizing', label: '正在刷新 OneDrive 授权令牌…', percent: 18, step: 1, totalSteps: 4 });
     const url = `${LOGIN_ORIGIN}/${encodeURIComponent(normalized.tenant)}/oauth2/v2.0/token`;
     const response = await sendChecked(request, url, 'login', 'POST', {
       'Content-Type': 'application/x-www-form-urlencoded'
@@ -221,6 +226,7 @@ function createOneDriveTransport({ config, request, checksumFor, isLearningData,
       return { ok: true };
     },
     async read() {
+      emit({ phase: 'checking', label: '正在检查 OneDrive 同步文件…', percent: 34, step: 2, totalSteps: 4 });
       const metaResponse = await graphRequest(itemUrl, 'GET');
       if (metaResponse.status === 404) return null;
       if (metaResponse.status !== 200) fail(`http-${metaResponse.status}`);
@@ -230,11 +236,13 @@ function createOneDriveTransport({ config, request, checksumFor, isLearningData,
       if (Number(item.size) > MAX_BYTES) fail('too-large');
       const downloadUrl = item['@microsoft.graph.downloadUrl'];
       if (!isOfficialUrl(downloadUrl, 'download')) fail('onedrive-invalid-response');
+      emit({ phase: 'downloading', label: '正在下载云端学习进度…', percent: 55, step: 3, totalSteps: 4 });
       // 预认证下载地址绝不携带 Graph Bearer Token。
       const contentResponse = await sendChecked(request, downloadUrl, 'download', 'GET', {});
       if (contentResponse.status !== 200) fail(`http-${contentResponse.status}`);
       if (typeof contentResponse.body !== 'string') fail('invalid-remote');
       if (byteLength(contentResponse.body) > MAX_BYTES) fail('too-large');
+      emit({ phase: 'verifying', label: '正在校验云端数据完整性…', percent: 68, step: 3, totalSteps: 4 });
       let payload;
       try { payload = JSON.parse(contentResponse.body); } catch { fail('invalid-remote'); }
       return { ...await verifyEnvelope(payload, checksumFor, isLearningData), etag };
@@ -247,6 +255,7 @@ function createOneDriveTransport({ config, request, checksumFor, isLearningData,
         ? `${itemUrl}:/content`
         : `${itemUrl}:/content?@microsoft.graph.conflictBehavior=fail`;
       const conditions = expected.remoteExists ? { 'If-Match': expected.etag } : { 'If-None-Match': '*' };
+      emit({ phase: 'uploading', label: '正在上传本机学习进度…', percent: 82, step: 4, totalSteps: 4 });
       const response = await graphRequest(uploadUrl, 'PUT', {
         ...conditions,
         'Content-Type': 'application/json; charset=utf-8'

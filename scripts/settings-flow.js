@@ -194,8 +194,46 @@ async function main() {
     await desktopPage.locator('#cloudSyncProviderInput').selectOption('b2');
     assert.equal(await folderOption(), true);
     await desktopPage.screenshot({ path: path.join(output, 'settings-b2-desktop.png') });
+    desktopPage.once('dialog', dialog => dialog.accept());
+    await desktopPage.locator('#settingsBackBtn').click();
+    await desktopPage.locator('#settingsModal.open').waitFor({ state: 'hidden' });
+    await desktopPage.evaluate(() => {
+      showSyncProgress({
+        context: 'startup',
+        provider: 'b2',
+        title: '正在同步学习进度',
+        label: '正在读取云端版本列表…',
+        percent: 38,
+        skipLabel: '先用本机进入',
+        onSkip: () => hideSyncProgress()
+      });
+      renderSyncProgressState({ provider: 'b2', phase: 'listing', label: '正在读取云端版本列表…', percent: 38, step: 2, totalSteps: 5 });
+    });
+    await desktopPage.locator('#syncProgressOverlay').waitFor({ state: 'visible' });
+    assert.equal(await desktopPage.locator('#syncProgressPercent').textContent(), '38%');
+    await desktopPage.screenshot({ path: path.join(output, 'sync-progress-startup-desktop.png') });
+    await desktopPage.locator('#syncProgressSkipBtn').click();
+    await desktopPage.locator('#syncProgressOverlay').waitFor({ state: 'hidden' });
+
+    await desktopPage.evaluate(() => {
+      showSyncProgress({
+        context: 'exit',
+        provider: 'b2',
+        title: '正在同步并准备退出',
+        label: '正在上传本机学习进度…',
+        percent: 84,
+        skipLabel: '跳过并直接退出',
+        onSkip: () => hideSyncProgress()
+      });
+      renderSyncProgressState({ provider: 'b2', phase: 'uploading', label: '正在上传本机学习进度…', percent: 84, step: 4, totalSteps: 5 });
+    });
+    await desktopPage.locator('#syncProgressOverlay').waitFor({ state: 'visible' });
+    assert.equal(await desktopPage.locator('#syncProgressPercent').textContent(), '84%');
+    await desktopPage.screenshot({ path: path.join(output, 'sync-progress-exit-desktop.png') });
+    await desktopPage.locator('#syncProgressSkipBtn').click();
+    await desktopPage.locator('#syncProgressOverlay').waitFor({ state: 'hidden' });
     assert.deepEqual(desktopErrors, [], `桌面 renderer 运行异常: ${desktopErrors.join(' | ')}`);
-    console.log(`PASS 桌面 renderer 标题栏与 B2 字段 ${JSON.stringify(desktopBounds)}`);
+    console.log(`PASS 桌面 renderer 标题栏与 B2 字段及同步进度条 ${JSON.stringify(desktopBounds)}`);
     await desktopContext.close();
   } finally {
     await browser.close();

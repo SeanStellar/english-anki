@@ -187,6 +187,25 @@
     <div class="modal-backdrop" id="restReminderModal" role="dialog" aria-modal="true" aria-labelledby="restReminderTitle"><div class="modal rest-reminder-modal"><div class="rest-icon">☕</div><span class="eyebrow">FOCUS BREAK</span><h2 id="restReminderTitle">让眼睛和记忆休息一下</h2><p id="restReminderCopy">短暂休息能帮助记忆巩固。</p><div class="rest-prompt-actions" id="restPromptActions"><button class="secondary-button" id="continueStudyBtn">这次继续学习</button><button class="secondary-button" id="breakFiveBtn">休息 5 分钟</button><button class="primary-button" id="breakTenBtn">休息 10 分钟</button></div><div class="break-countdown" id="breakCountdown" hidden><strong id="breakCountdownValue">05:00</strong><small>看看远处、喝口水，倒计时结束后继续。</small><button class="text-button" id="endBreakBtn">提前结束休息</button></div></div></div>
     <div class="modal-backdrop" id="resumeModal" role="dialog" aria-modal="true" aria-labelledby="resumeModalTitle"><div class="modal"><div class="modal-head"><div><span class="eyebrow">CONTINUE</span><h2 id="resumeModalTitle">继续上次学习？</h2></div><button class="icon-button modal-close" id="resumeCloseBtn" aria-label="关闭续学窗口">×</button></div><p id="resumeInfo">检测到上次未完成的学习进度。</p><div class="resume-actions"><button class="secondary-button" id="resumeRestartBtn">重新开始</button><button class="primary-button" id="resumeContinueBtn">继续学习</button></div></div></div>
     <input type="file" id="importDataInput" accept=".json,application/json" style="display:none" />
+    <div class="sync-progress-overlay" id="syncProgressOverlay" role="status" aria-live="polite" hidden>
+      <div class="sync-progress-card">
+        <div class="sync-progress-head">
+          <span class="sync-progress-badge" id="syncProgressProvider">云端同步</span>
+          <span class="sync-progress-elapsed" id="syncProgressElapsed">0.0s</span>
+        </div>
+        <strong class="sync-progress-title" id="syncProgressTitle">正在同步学习进度</strong>
+        <p class="sync-progress-label" id="syncProgressLabel">正在准备连接…</p>
+        <div class="sync-progress-track" aria-hidden="true"><i id="syncProgressFill"></i></div>
+        <div class="sync-progress-meta">
+          <span id="syncProgressStep">准备中</span>
+          <span id="syncProgressPercent">0%</span>
+        </div>
+        <p class="sync-progress-hint" id="syncProgressHint" hidden></p>
+        <div class="sync-progress-actions">
+          <button class="secondary-button small" id="syncProgressSkipBtn" type="button">跳过</button>
+        </div>
+      </div>
+    </div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
     <script src="data/word-audio-index.js"></script>
     <script src="app.js?v=4.5.0"></script>

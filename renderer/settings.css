@@ -81,3 +81,142 @@ body.settings-open .toast { z-index: 210; }
   #settingsModal .settings-nav button { padding-block: 10px; }
   #settingsModal .settings-nav button > span { top: 14px; }
 }
+
+/* 启动与退出同步进度条 */
+.sync-progress-overlay {
+  position: fixed;
+  z-index: 240;
+  pointer-events: none;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  inset: 36px 0 0;
+  padding: 20px 20px calc(24px + env(safe-area-inset-bottom));
+}
+.sync-progress-overlay[hidden] { display: none !important; }
+.sync-progress-overlay[data-context="exit"] {
+  align-items: center;
+  pointer-events: auto;
+  background: rgba(6, 18, 14, 0.34);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+body.mobile-app .sync-progress-overlay { inset: 0; }
+.sync-progress-card {
+  width: min(100%, 400px);
+  padding: 18px 20px 16px;
+  border: 1px solid var(--glass-line, var(--line));
+  border-radius: 18px;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--solid) 96%, transparent), color-mix(in srgb, var(--bg) 92%, transparent));
+  box-shadow: 0 22px 55px rgba(10, 28, 22, 0.22);
+  pointer-events: auto;
+  color: var(--ink);
+  animation: syncCardIn .2s ease;
+}
+@keyframes syncCardIn { from { opacity: 0; transform: translateY(10px) scale(.98); } }
+.sync-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.sync-progress-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--deep);
+  background: var(--pale);
+}
+.sync-progress-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+}
+.sync-progress-elapsed {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.sync-progress-title {
+  display: block;
+  font-size: 15px;
+  line-height: 1.35;
+}
+.sync-progress-label {
+  margin: 4px 0 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.sync-progress-track {
+  position: relative;
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--soft);
+}
+.sync-progress-track > i {
+  position: relative;
+  display: block;
+  width: 0%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--deep), var(--green));
+  transition: width .28s cubic-bezier(.22, .61, .36, 1), background .2s ease;
+  overflow: hidden;
+}
+.sync-progress-overlay.is-active .sync-progress-track > i::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .36), transparent);
+  animation: syncProgressShimmer 1.35s linear infinite;
+}
+@keyframes syncProgressShimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+.sync-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.sync-progress-hint {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: color-mix(in srgb, var(--orange) 85%, var(--ink));
+  background: color-mix(in srgb, var(--orange) 12%, var(--solid));
+}
+.sync-progress-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+.sync-progress-overlay.is-slow .sync-progress-badge::before,
+.sync-progress-overlay.is-conflict .sync-progress-badge::before { background: var(--orange); }
+.sync-progress-overlay.is-slow .sync-progress-track > i,
+.sync-progress-overlay.is-conflict .sync-progress-track > i { background: var(--orange); }
+.sync-progress-overlay.is-error .sync-progress-badge::before { background: var(--red); }
+.sync-progress-overlay.is-error .sync-progress-track > i { background: var(--red); }
+.sync-progress-overlay.is-done .sync-progress-track > i { background: var(--green); }
+@media (prefers-reduced-motion: reduce) {
+  .sync-progress-card,
+  .sync-progress-overlay.is-active .sync-progress-track > i::after { animation: none !important; }
+  .sync-progress-track > i { transition: none !important; }
+}

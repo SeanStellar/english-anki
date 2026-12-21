@@ -329,7 +329,10 @@ const webdavSync = createSyncController({
   clearSession: async () => { await deleteKv('study-session'); },
   checksumFor, isLearningData,
   request: request => isNative() ? createCapacitorRequest(CapacitorHttp)(request) : createFetchRequest()(request),
-  credentialStorage: isNative() ? 'android-keystore' : 'session-only'
+  credentialStorage: isNative() ? 'android-keystore' : 'session-only',
+  onProgress: payload => {
+    window.dispatchEvent(new CustomEvent('english-anki:sync-progress', { detail: payload }));
+  }
 });
 
 // 生命周期自动拉取必须由 UI 提供可等待的保存和应用回调；未注册时只安全推送。
@@ -347,7 +350,7 @@ async function runLifecycleSync(allowPull) {
     const handlers = syncLifecycle;
     if (!handlers) return;
     if (await handlers.flush() === false) return;
-    const result = await webdavSync.autoSync(allowPull && !document.body.classList.contains('study-mode'));
+    const result = await webdavSync.autoSync(allowPull && !document.body.classList.contains('study-mode'), { context: 'lifecycle' });
     if (result.ok && result.action === 'pulled') await handlers.apply(result);
     window.dispatchEvent(new CustomEvent('english-anki:sync-status', { detail: result }));
   } catch {} finally { lifecycleBusy = false; }
@@ -521,7 +524,14 @@ window.englishAnki = {
   resetSyncDirectory: () => webdavSync.configure({ provider: 'folder' }),
   pushSyncData: options => webdavSync.push(options),
   pullSyncData: options => webdavSync.pull(options),
-  autoSyncData: () => webdavSync.autoSync(true),
+  autoSyncData: options => webdavSync.autoSync(options?.allowPull !== false, { context: options?.context || 'startup' }),
+  cancelSync: () => { webdavSync.cancelActive(); return Promise.resolve(true); },
+  onSyncProgress: callback => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = event => callback(event.detail);
+    window.addEventListener('english-anki:sync-progress', listener);
+    return () => window.removeEventListener('english-anki:sync-progress', listener);
+  },
   setSyncAuto: enabled => webdavSync.setAuto(enabled),
   registerSyncLifecycle,
   updateStatus: () => Promise.resolve({ currentVersion: APP_VERSION, source: '', auto: true }),

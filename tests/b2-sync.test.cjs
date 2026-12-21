@@ -136,6 +136,38 @@ test('B2 拒绝损坏备份、元数据与隐藏标记，不将异常视为空�
     assert.equal((await d.controller.autoSync()).ok, false); assert.equal(d.local().settings.marker, 'local');
   }
 });
+test('B2 自动同步复用授权并单调上报步骤进度，且取消后不写入', async () => {
+  const server = cloud();
+  const events = [];
+  const d = device(server, { local: data('进度测试') });
+  const result = await d.controller.autoSync(true, {
+    context: 'exit',
+    onProgress: payload => events.push(payload)
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.action, 'pushed');
+  const authCalls = server.calls.filter(call => call.url.includes('b2_authorize_account')).length;
+  assert.equal(authCalls, 1, '同一次 autoSync 应只授权一次 B2');
+  assert.ok(events.length >= 4, `进度事件过少: ${events.length}`);
+  assert.equal(events[0].context, 'exit');
+  assert.equal(events.at(-1).active, false);
+  assert.equal(events.at(-1).percent, 100);
+  for (let i = 1; i < events.length; i += 1) {
+    assert.ok(events[i].percent >= events[i - 1].percent, `进度不应倒退: ${events[i - 1].percent} -> ${events[i].percent}`);
+  }
+
+  const cancelServer = cloud();
+  const dc = device(cancelServer, { local: data('取消测试') });
+  const pending = dc.controller.autoSync(true, {
+    context: 'startup',
+    onProgress: payload => { if (payload.phase === 'authorizing') dc.controller.cancelActive(); }
+  });
+  const cancelled = await pending;
+  assert.equal(cancelled.ok, false);
+  assert.equal(cancelled.error, 'cancelled');
+  assert.equal(cancelServer.files.length, 0);
+});
+
 test('B2 保存离线配置不联网，修改桶或密钥使旧观察失效，公开配置没有密钥', async () => {
   const server = cloud(); const d = device(server); const old = await d.controller.status(); const count = server.calls.length;
   const saved = await d.controller.configure({ ...config, prefix: 'new/', password: 'new-secret' }); assert.equal(saved.state, 'not-tested');

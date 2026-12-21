@@ -70,7 +70,11 @@ function sameArray(left, right) {
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
-function createB2Transport({ config, request, checksumFor, isLearningData }) {
+function createB2Transport({ config, request, checksumFor, isLearningData, onProgress }) {
+  const emit = payload => {
+    if (typeof onProgress !== 'function') return;
+    try { onProgress(payload); } catch {}
+  };
   const normalized = normalizeB2Config(config);
   if (!normalized.password) fail('password-required');
   if (typeof request !== 'function' || typeof checksumFor !== 'function' || typeof isLearningData !== 'function') fail('invalid-config');
@@ -100,7 +104,9 @@ function createB2Transport({ config, request, checksumFor, isLearningData }) {
     return response;
   }
 
-  async function authorize() {
+  async function authorize(force = false) {
+    if (authorization && !force) return authorization;
+    emit({ phase: 'authorizing', label: '正在授权 Backblaze B2…', percent: 15, step: 1, totalSteps: 5 });
     const response = await send('https://api.backblazeb2.com/b2api/v4/b2_authorize_account', 'GET', { Authorization: basicHeader });
     const result = parseJson(response.body);
     const storage = result?.apiInfo?.storageApi;
@@ -143,7 +149,7 @@ function createB2Transport({ config, request, checksumFor, isLearningData }) {
     return { parents, checksum };
   }
 
-  async function listVersions() {
+  async function listVersions(progress = {}) {
     const versions = [];
     const seenIds = new Set();
     const seenCursors = new Set();
@@ -152,6 +158,14 @@ function createB2Transport({ config, request, checksumFor, isLearningData }) {
     while (true) {
       pageCount += 1;
       if (pageCount > MAX_VERSIONS) fail('too-large');
+      emit({
+        phase: progress.phase || 'listing',
+        label: pageCount > 1
+          ? `${progress.label || '正在读取云端版本列表'}（第 ${pageCount} 页）…`
+          : `${progress.label || '正在读取云端版本列表'}…`,
+        percent: progress.percent ?? 28,
+        ...(progress.step ? { step: progress.step, totalSteps: progress.totalSteps } : {})
+      });
       const body = { bucketId: normalized.bucketId, prefix: filename, maxFileCount: PAGE_SIZE };
       if (cursor) {
         body.startFileName = cursor.name;
@@ -218,8 +232,14 @@ function createB2Transport({ config, request, checksumFor, isLearningData }) {
     return { versions, heads: versions.filter(version => !parentsOf.has(version.id)).map(version => version.id).sort() };
   }
 
-  async function readVersion(version) {
+  async function readVersion(version, progress = {}) {
     const url = `${authorization.downloadUrl}b2api/v4/b2_download_file_by_id?fileId=${encodeURIComponent(version.id)}`;
+    emit({
+      phase: progress.phase || 'downloading',
+      label: progress.label || '正在下载云端学习进度…',
+      percent: progress.percent ?? 45,
+      ...(progress.step ? { step: progress.step, totalSteps: progress.totalSteps } : {})
+    });
     let response;
     try {
       response = await send(url, 'GET', { Authorization: authorization.token });
@@ -227,6 +247,12 @@ function createB2Transport({ config, request, checksumFor, isLearningData }) {
       if (error?.message === 'http-404') fail('invalid-remote');
       throw error;
     }
+    emit({
+      phase: progress.verifyPhase || 'verifying',
+      label: progress.verifyLabel || '正在校验云端数据完整性…',
+      percent: progress.verifyPercent ?? 55,
+      ...(progress.step ? { step: progress.step, totalSteps: progress.totalSteps } : {})
+    });
     const responseId = header(response.headers, 'x-bz-file-id');
     const responseSha1 = header(response.headers, 'x-bz-content-sha1').toLowerCase();
     if (responseId !== version.id || !/^[a-f0-9]{40}$/.test(responseSha1)) fail('invalid-remote');
@@ -248,10 +274,10 @@ function createB2Transport({ config, request, checksumFor, isLearningData }) {
     return { id: version.id, data: verified.data, checksum: verified.checksum, meta: verified.meta, modifiedAt: verified.modifiedAt, integrity: 'verified' };
   }
 
-  async function readWithSession() {
-    const listed = await listVersions();
+  async function readWithSession(progress = {}) {
+    const listed = await listVersions(progress.list || {});
     if (!listed.heads.length) return null;
-    const versions = await Promise.all(listed.heads.map(id => readVersion(listed.versions.find(version => version.id === id))));
+    const versions = await Promise.all(listed.heads.map(id => readVersion(listed.versions.find(version => version.id === id), progress.download || {})));
     const etag = JSON.stringify(listed.heads);
     if (versions.length === 1) return { ...versions[0], conflict: false, etag, heads: listed.heads, versions };
     return { conflict: true, checksum: '', meta: null, modifiedAt: 0, integrity: 'verified', etag, heads: listed.heads, versions };
@@ -259,7 +285,10 @@ function createB2Transport({ config, request, checksumFor, isLearningData }) {
 
   async function read() {
     await authorize();
-    return readWithSession();
+    return readWithSession({
+      list: { phase: 'listing', label: '正在读取云端版本列表', percent: 28, step: 2, totalSteps: 5 },
+      download: { phase: 'downloading', label: '正在下载云端学习进度…', percent: 45, verifyPhase: 'verifying', verifyLabel: '正在校验云端数据完整性…', verifyPercent: 55, step: 3, totalSteps: 5 }
+    });
   }
 
   async function getUploadUrl() {
@@ -278,7 +307,10 @@ function createB2Transport({ config, request, checksumFor, isLearningData }) {
 
   async function write(envelope, expected = {}) {
     await authorize();
-    const current = await readWithSession();
+    const current = await readWithSession({
+      list: { phase: 'listing', label: '正在上传前核对云端版本', percent: 62, step: 3, totalSteps: 5 },
+      download: { phase: 'listing', label: '正在上传前校验云端版本…', percent: 68, verifyPhase: 'verifying', verifyLabel: '正在校验云端版本摘要…', verifyPercent: 72, step: 3, totalSteps: 5 }
+    });
     const currentExists = !!current;
     const currentEtag = current?.etag || '';
     if (expected.remoteExists !== currentExists || (expected.etag || '') !== currentEtag) fail('conflict');
@@ -295,7 +327,9 @@ function createB2Transport({ config, request, checksumFor, isLearningData }) {
     if (metadataLength > MAX_METADATA_BYTES) fail('too-large');
     const digest = await globalThis.crypto.subtle.digest('SHA-1', bytes);
     const sha1 = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
+    emit({ phase: 'uploading', label: '正在获取上传地址…', percent: 76, step: 4, totalSteps: 5 });
     const upload = await getUploadUrl();
+    emit({ phase: 'uploading', label: '正在上传本机学习进度…', percent: 84, step: 4, totalSteps: 5 });
     let response;
     try {
       response = await send(upload.url, 'POST', {
@@ -323,7 +357,12 @@ function createB2Transport({ config, request, checksumFor, isLearningData }) {
     try { responseParents = JSON.parse(uploadedInfo.anki_parents); } catch { fail('invalid-b2-response'); }
     if (!Array.isArray(responseParents) || !sameArray(responseParents, parents)) fail('invalid-b2-response');
     let after;
-    try { after = await readWithSession(); } catch { fail('conflict'); }
+    try {
+      after = await readWithSession({
+        list: { phase: 'confirming', label: '正在复核云端版本一致性', percent: 91, step: 5, totalSteps: 5 },
+        download: { phase: 'confirming', label: '正在确认上传结果…', percent: 95, verifyPhase: 'confirming', verifyLabel: '正在完成一致性校验…', verifyPercent: 98, step: 5, totalSteps: 5 }
+      });
+    } catch { fail('conflict'); }
     if (!after || after.conflict || after.heads.length !== 1 || after.heads[0] !== uploaded.fileId || after.checksum !== envelope.checksum) fail('conflict');
     return { etag: after.etag, heads: after.heads, versions: after.versions };
   }

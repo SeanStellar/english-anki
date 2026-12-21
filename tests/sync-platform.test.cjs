@@ -184,6 +184,18 @@ test('OneDrive Android credentials stay in Keystore and desktop/mobile route aut
   assert.deepEqual(mCalls.map(([name]) => name), ['startOneDriveAuth', 'pollOneDriveAuth']);
 });
 
+test('desktop sync preferences expose configured flag for folder mode and support cancel', async t => {
+  const f = desktop(t);
+  const initialPrefs = await f.invoke('sync:preferences');
+  assert.equal(initialPrefs.provider, 'folder');
+  assert.equal(initialPrefs.configured, false);
+  assert.equal(await f.invoke('sync:cancel'), true);
+  await f.invoke('sync:configure', { provider: 'webdav', endpoint: 'https://dav.example/', username: 'u', password: 'p' });
+  const cloudPrefs = await f.invoke('sync:preferences');
+  assert.equal(cloudPrefs.provider, 'webdav');
+  assert.equal(cloudPrefs.configured, true);
+});
+
 test('Electron build explicitly packages the B2 and OneDrive transports after the shared controller', () => {
   const files = require('../package.json').build.files;
   assert.equal(files[files.indexOf('sync-webdav.js') + 1], 'sync-b2.js');
