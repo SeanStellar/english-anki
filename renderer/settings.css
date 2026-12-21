@@ -53,6 +53,10 @@
 #settingsModal .sync-summary p { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 12px; }
 #settingsModal .sync-conflict-panel { margin-top: 22px; padding: 20px; border: 1px solid var(--orange); border-radius: 12px; background: color-mix(in srgb, var(--orange) 8%, var(--solid)); }
 #settingsModal .sync-conflict-panel p { font-size: 13px; line-height: 1.8; }
+#settingsModal .onedrive-auth-panel { margin-top: 14px; padding: 16px; border: 1px solid color-mix(in srgb, var(--blue) 35%, transparent); border-radius: 12px; background: var(--pale); }
+#settingsModal .onedrive-auth-panel p { margin: 0 0 10px; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+#settingsModal .onedrive-code-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
+#settingsModal .onedrive-code-row code { padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--solid); color: var(--deep); font-size: 18px; font-weight: 700; letter-spacing: 2px; user-select: all; }
 #settingsModal .backup-head { gap: 16px; }
 #settingsModal .backup-head strong { font-size: 15px; }
 #settingsModal .backup-head small { font-size: 12px; line-height: 1.7; }

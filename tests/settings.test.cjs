@@ -34,7 +34,9 @@ test('设置整屏有五个独立分类，保留全部原控件 ID 且没有重�
   assert.equal(ids.length, new Set(ids).size);
   assert.match(settings, /type="password"/);
   assert.match(settings, /<option[^>]*value="b2"/);
-  assert.doesNotMatch(settings, /<option[^>]*value="onedrive"/i);
+  assert.match(settings, /<option[^>]*value="onedrive"/);
+  for (const id of ['oneDriveConnectionFields','oneDriveClientIdInput','oneDriveTenantInput','oneDrivePrefixInput','oneDriveAuthBtn','oneDriveAuthCancelBtn','oneDriveAuthPanel','oneDriveAuthCode']) assert.ok(settings.includes(`id="${id}"`), id);
+  assert.match(settings, /Files\.ReadWrite\.AppFolder/);
   for (const id of ['b2ConnectionFields','b2BucketIdInput','b2KeyIdInput','b2ApplicationKeyInput','b2PrefixInput','b2RemoteVersionInput']) assert.ok(settings.includes(`id="${id}"`), id);
   assert.match(settings, /listFiles.*readFiles.*writeFiles/s);
   assert.match(settings, /不自动清理/);
@@ -56,6 +58,22 @@ test('移动端允许 B2，Application Key 独立提交且不泄漏隐藏 WebDAV
   x.$('#b2ApplicationKeyInput').value = '';
   x.$('#b2PrefixInput').value = '';
   assert.deepEqual(JSON.parse(JSON.stringify(api.readSyncConnection())), { provider: 'b2', bucketId: 'bucket-id', keyId: 'key-id', prefix: '' });
+});
+
+test('移动端允许 OneDrive，不从表单读取或泄漏密码与令牌', () => {
+  const x = controls();
+  x.$('#cloudSyncProviderInput').value = 'onedrive';
+  x.$('#cloudSyncPasswordInput').value = 'hidden-webdav-secret';
+  x.$('#b2ApplicationKeyInput').value = 'hidden-b2-secret';
+  x.$('#oneDriveClientIdInput').value = ' 11111111-2222-3333-4444-555555555555 ';
+  x.$('#oneDriveTenantInput').value = 'consumers';
+  x.$('#oneDrivePrefixInput').value = ' anki/ ';
+  const api = functions(['readSyncConnection'], { ...x, isMobileSettings: () => true });
+  assert.deepEqual(JSON.parse(JSON.stringify(api.readSyncConnection())), {
+    provider: 'onedrive', clientId: '11111111-2222-3333-4444-555555555555', tenant: 'consumers', prefix: 'anki/'
+  });
+  x.$('#oneDriveClientIdInput').value = '';
+  assert.throws(() => api.readSyncConnection(), /Client ID/);
 });
 
 test('连接签名和未保存检测覆盖 B2 非密钥字段及密钥输入状态', () => {

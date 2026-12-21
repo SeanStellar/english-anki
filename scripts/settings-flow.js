@@ -176,6 +176,22 @@ async function main() {
     await desktopPage.locator('#cloudSyncProviderInput').selectOption('b2');
     assert.equal(await desktopPage.locator('#b2ConnectionFields').isVisible(), true);
     assert.equal(await desktopPage.locator('#webdavConnectionFields').isHidden(), true);
+    assert.equal(await desktopPage.locator('#oneDriveConnectionFields').isHidden(), true);
+    await desktopPage.locator('#cloudSyncProviderInput').selectOption('onedrive');
+    assert.equal(await desktopPage.locator('#oneDriveConnectionFields').isVisible(), true);
+    assert.equal(await desktopPage.locator('#b2ConnectionFields').isHidden(), true);
+    await desktopPage.locator('#oneDriveClientIdInput').fill('11111111-2222-3333-4444-555555555555');
+    await desktopPage.evaluate(() => {
+      window.englishAnki.oneDriveStartAuth = async () => ({ ok: true, deviceCode: 'mock-dev', userCode: 'TEST-CODE', verificationUri: 'https://microsoft.com/devicelogin', expiresIn: 900, interval: 2 });
+      window.englishAnki.oneDrivePollAuth = async () => ({ ok: true, status: 'pending' });
+    });
+    await desktopPage.locator('#oneDriveAuthBtn').click();
+    await desktopPage.locator('#oneDriveAuthPanel').waitFor({ state: 'visible' });
+    assert.equal(await desktopPage.locator('#oneDriveAuthCode').textContent(), 'TEST-CODE');
+    await desktopPage.screenshot({ path: path.join(output, 'settings-onedrive-desktop.png') });
+    await desktopPage.locator('#oneDriveAuthCancelBtn').click();
+    await desktopPage.locator('#oneDriveAuthPanel').waitFor({ state: 'hidden' });
+    await desktopPage.locator('#cloudSyncProviderInput').selectOption('b2');
     assert.equal(await folderOption(), true);
     await desktopPage.screenshot({ path: path.join(output, 'settings-b2-desktop.png') });
     assert.deepEqual(desktopErrors, [], `桌面 renderer 运行异常: ${desktopErrors.join(' | ')}`);

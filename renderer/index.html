@@ -134,7 +134,7 @@
             <label class="setting-row"><span><strong>朗读音色</strong><small>内置真人发音；自定义单词自动使用系统语音</small></span><select id="voiceInput"><option value="female">女声</option><option value="male">男声</option><option value="system">系统语音</option></select></label>
           </section>
           <section data-settings-panel="sync" id="settings-sync" aria-labelledby="settingsSyncTitle" hidden><div class="settings-page-heading"><h3 id="settingsSyncTitle" tabindex="-1">数据同步</h3><p>先建立传输连接，再选择需要保留的学习进度。</p></div>
-            <label class="setting-row"><span><strong>传输模式</strong><small>桌面可使用同步文件夹；跨设备可使用 WebDAV 或 Backblaze B2</small></span><select id="cloudSyncProviderInput"><option value="folder">同步文件夹 · 仅桌面</option><option value="webdav">WebDAV · 坚果云 / NAS</option><option value="b2">Backblaze B2</option></select></label>
+            <label class="setting-row"><span><strong>传输模式</strong><small>桌面可使用同步文件夹；跨设备可使用 WebDAV、Backblaze B2 或 OneDrive</small></span><select id="cloudSyncProviderInput"><option value="folder">同步文件夹 · 仅桌面</option><option value="webdav">WebDAV · 坚果云 / NAS</option><option value="b2">Backblaze B2</option><option value="onedrive">OneDrive · 微软账号</option></select></label>
             <div id="webdavConnectionFields" hidden><p class="settings-help">坚果云与 NAS 均使用 WebDAV：填写服务提供的完整 HTTPS 地址和账号；坚果云请使用应用密码。连接测试会短暂创建并删除一个空探测文件以验证上传权限，不会改动学习记录。</p>
               <label class="form-field"><span>WebDAV 地址</span><input type="url" id="cloudSyncEndpointInput" placeholder="https://dav.jianguoyun.com/dav/english-anki/" autocomplete="url" spellcheck="false" /></label>
               <label class="form-field"><span>账号</span><input type="text" id="cloudSyncUsernameInput" autocomplete="username" spellcheck="false" /></label>
@@ -147,6 +147,14 @@
               <label class="form-field"><span>Application Key</span><input type="password" id="b2ApplicationKeyInput" autocomplete="new-password" placeholder="留空不修改已保存的密钥" aria-describedby="b2ApplicationKeyHelp" /></label>
               <p class="settings-help" id="b2ApplicationKeyHelp">Application Key 不会回填；测试、保存或关闭设置后会清空输入框。</p>
               <label class="form-field"><span>目录前缀</span><input type="text" id="b2PrefixInput" value="english-anki/" placeholder="english-anki/（留空使用桶根目录）" autocomplete="off" spellcheck="false" /></label>
+            </div>
+            <div id="oneDriveConnectionFields" hidden><p class="settings-help">使用 Microsoft Graph 仅访问本应用专属目录（<code>Files.ReadWrite.AppFolder offline_access</code>）。请先在 Microsoft Entra 注册公共客户端应用，并开启“允许公共客户端流”。授权后仅在系统安全存储中加密保存刷新令牌。</p>
+              <label class="form-field"><span>应用 Client ID</span><input type="text" id="oneDriveClientIdInput" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autocomplete="off" spellcheck="false" /></label>
+              <label class="form-field"><span>账号类型</span><select id="oneDriveTenantInput"><option value="consumers">个人微软账号 · 推荐</option><option value="common">个人或工作 / 学校账号</option><option value="organizations">仅工作 / 学校账号</option></select></label>
+              <label class="form-field"><span>目录前缀</span><input type="text" id="oneDrivePrefixInput" value="english-anki/" placeholder="english-anki/（留空使用应用根目录）" autocomplete="off" spellcheck="false" /></label>
+              <div class="sync-command-row"><button class="secondary-button small" id="oneDriveAuthBtn" type="button">设备码登录授权</button><button class="text-button" id="oneDriveAuthCancelBtn" type="button" hidden>取消授权</button></div>
+              <p class="settings-help" id="oneDriveAuthStatus" role="status" aria-live="polite">尚未授权 OneDrive。</p>
+              <div id="oneDriveAuthPanel" class="onedrive-auth-panel" hidden><p>请打开 <strong id="oneDriveAuthUri">https://microsoft.com/devicelogin</strong> 并输入以下一次性授权码：</p><div class="onedrive-code-row"><code id="oneDriveAuthCode"></code><button class="secondary-button small" id="oneDriveCopyCodeBtn" type="button">复制授权码</button><button class="secondary-button small" id="oneDriveOpenUriBtn" type="button">打开登录页</button></div><p class="settings-help" id="oneDriveAuthMessage"></p></div>
             </div>
             <div class="sync-command-row"><button class="secondary-button small" id="saveSyncConnectionBtn" type="button">保存连接</button><button class="secondary-button small" id="testSyncConnectionBtn" type="button">测试连接</button></div>
             <p class="settings-help" id="syncConnectionFeedback" role="status" aria-live="polite">连接可用不代表数据已同步。保存连接后，请在下方执行同步。</p>

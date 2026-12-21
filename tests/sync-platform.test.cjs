@@ -21,6 +21,8 @@ function recordingController(calls) {
     },
     async preferences() { return { provider: preferences.provider || 'folder', endpoint: preferences.endpoint || '', username: preferences.username || '', bucketId: preferences.bucketId || '', keyId: preferences.keyId || '', prefix: preferences.prefix || '', hasPassword: false }; },
     async testConnection(config) { calls.push(['testConnection', config]); return { ok: true }; },
+    async startOneDriveAuth(config) { calls.push(['startOneDriveAuth', config]); return { ok: true, deviceCode: 'dev', userCode: 'CODE', verificationUri: 'https://microsoft.com/devicelogin', expiresIn: 900, interval: 5 }; },
+    async pollOneDriveAuth(config) { calls.push(['pollOneDriveAuth', config]); return { ok: true, status: 'pending' }; },
     async status() { calls.push(['status']); return { provider: preferences.provider || 'folder', state: 'not-tested' }; },
     async push(optionsValue) { calls.push(['push', optionsValue]); return { ok: true, options: optionsValue }; },
     async pull(optionsValue) { calls.push(['pull', optionsValue]); return { ok: true, options: optionsValue }; },
@@ -147,7 +149,43 @@ test('B2 mobile configuration and observations route through the shared controll
   assert.equal(calls[5][1], true); assert.equal(calls[6][1], true);
 });
 
-test('Electron build explicitly packages the B2 transport after the shared controller', () => {
+test('OneDrive desktop configuration encrypts refresh token in safeStorage and keeps public fields separate', async t => {
+  const f = desktop(t); const initial = data('local'); await f.invoke('data:save', initial);
+  const clientId = '11111111-2222-3333-4444-555555555555';
+  await f.invoke('sync:configure', { provider: 'onedrive', clientId, tenant: 'consumers', prefix: 'anki/', password: 'od-refresh-secret' });
+  const prefs = await f.invoke('sync:preferences');
+  assert.deepEqual({ provider: prefs.provider, oneDriveClientId: prefs.oneDriveClientId, oneDriveTenant: prefs.oneDriveTenant, oneDrivePrefix: prefs.oneDrivePrefix, hasPassword: prefs.hasPassword }, { provider: 'onedrive', oneDriveClientId: clientId, oneDriveTenant: 'consumers', oneDrivePrefix: 'anki/', hasPassword: true });
+  assert.doesNotMatch(JSON.stringify(prefs), /od-refresh-secret|webdavSecret/);
+  const saved = JSON.parse(fs.readFileSync(path.join(f.directory(), 'integration-preferences.json'), 'utf8'));
+  assert.doesNotMatch(JSON.stringify(saved), /od-refresh-secret/);
+  const encryptedRecord = Buffer.from(saved.webdavSecret, 'base64').map(byte => byte ^ 42).toString();
+  assert.deepEqual(JSON.parse(encryptedRecord), { key: `onedrive|consumers|${clientId}|anki/`, password: 'od-refresh-secret' });
+  assert.equal((await f.invoke('sync:status')).provider, 'onedrive');
+});
+
+test('OneDrive Android credentials stay in Keystore and desktop/mobile route auth calls', async t => {
+  const secrets = new Map(); const m = mobile({ native: true, secrets });
+  const clientId = '11111111-2222-3333-4444-555555555555';
+  await m.api.configureSync({ provider: 'onedrive', clientId, tenant: 'common', prefix: 'mobile', password: 'android-od-refresh' });
+  const prefs = await m.api.syncPreferences();
+  assert.equal(prefs.provider, 'onedrive'); assert.equal(prefs.hasPassword, true); assert.equal(prefs.credentialStorage, 'android-keystore');
+  assert.equal(secrets.get(`onedrive|common|${clientId}|mobile/`), 'android-od-refresh');
+  assert.doesNotMatch(JSON.stringify([...m.kv]), /android-od-refresh/);
+  assert.doesNotMatch(JSON.stringify(prefs), /android-od-refresh/);
+
+  const dCalls = []; const d = desktop(t, true, recordingController(dCalls));
+  await d.invoke('sync:onedrive-start-auth', { clientId, tenant: 'consumers' });
+  await d.invoke('sync:onedrive-poll-auth', { clientId, tenant: 'consumers', deviceCode: 'dev' });
+  assert.deepEqual(dCalls.map(([name]) => name), ['startOneDriveAuth', 'pollOneDriveAuth']);
+
+  const mCalls = []; const m2 = mobile({ controller: recordingController(mCalls) });
+  await m2.api.oneDriveStartAuth({ clientId, tenant: 'consumers' });
+  await m2.api.oneDrivePollAuth({ clientId, tenant: 'consumers', deviceCode: 'dev' });
+  assert.deepEqual(mCalls.map(([name]) => name), ['startOneDriveAuth', 'pollOneDriveAuth']);
+});
+
+test('Electron build explicitly packages the B2 and OneDrive transports after the shared controller', () => {
   const files = require('../package.json').build.files;
   assert.equal(files[files.indexOf('sync-webdav.js') + 1], 'sync-b2.js');
+  assert.equal(files[files.indexOf('sync-b2.js') + 1], 'sync-onedrive.js');
 });

@@ -297,7 +297,7 @@ let sessionCredentialKey = '';
 function isNative() { return Capacitor.isNativePlatform(); }
 async function readSyncPreferences() {
   const p = await getKv('sync-preferences') || {};
-  return { provider: p.provider === 'b2' ? 'b2' : p.provider === 'webdav' ? 'webdav' : 'folder', endpoint: p.endpoint || '', username: p.username || '', bucketId: typeof p.bucketId === 'string' ? p.bucketId : '', keyId: typeof p.keyId === 'string' ? p.keyId : '', prefix: typeof p.prefix === 'string' ? p.prefix : '', syncAuto: p.syncAuto === true, lastSyncChecksum: p.lastSyncChecksum || '', lastSyncedAt: p.lastSyncedAt || 0, connectionId: p.connectionId || '' };
+  return { provider: ['b2', 'webdav', 'onedrive'].includes(p.provider) ? p.provider : 'folder', endpoint: p.endpoint || '', username: p.username || '', bucketId: typeof p.bucketId === 'string' ? p.bucketId : '', keyId: typeof p.keyId === 'string' ? p.keyId : '', prefix: typeof p.prefix === 'string' ? p.prefix : '', oneDriveClientId: typeof p.oneDriveClientId === 'string' ? p.oneDriveClientId : '', oneDriveTenant: typeof p.oneDriveTenant === 'string' ? p.oneDriveTenant : 'consumers', oneDrivePrefix: typeof p.oneDrivePrefix === 'string' ? p.oneDrivePrefix : 'english-anki/', syncAuto: p.syncAuto === true, lastSyncChecksum: p.lastSyncChecksum || '', lastSyncedAt: p.lastSyncedAt || 0, connectionId: p.connectionId || '' };
 }
 const webdavSync = createSyncController({
   loadPreferences: readSyncPreferences,
@@ -514,6 +514,8 @@ window.englishAnki = {
   syncPreferences: () => webdavSync.preferences(),
   configureSync: config => webdavSync.configure(config),
   testSyncConnection: config => webdavSync.testConnection(config),
+  oneDriveStartAuth: config => webdavSync.startOneDriveAuth(config),
+  oneDrivePollAuth: config => webdavSync.pollOneDriveAuth(config),
   syncStatus: () => webdavSync.status(),
   chooseSyncDirectory: () => Promise.resolve(null),
   resetSyncDirectory: () => webdavSync.configure({ provider: 'folder' }),

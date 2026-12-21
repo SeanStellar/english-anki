@@ -2762,6 +2762,8 @@ let settingsOperationBusy = false;
 let settingsSyncBusy = false;
 let selectedB2RemoteVersionId = '';
 let selectedB2RemoteVersionsSignature = '';
+let oneDriveAuthPollTimer = 0;
+let oneDriveAuthSession = null;
 
 function isMobileSettings() {
   return window.englishAnki.platform === 'mobile' || document.body.classList.contains('mobile-app') || !!window.Capacitor;
@@ -2814,8 +2816,10 @@ function syncConnectionSignature() {
   const provider = $('#cloudSyncProviderInput').value;
   const fields = provider === 'b2'
     ? ['b2BucketIdInput', 'b2KeyIdInput', 'b2PrefixInput'].map(id => $(`#${id}`).value)
-    : ['cloudSyncEndpointInput', 'cloudSyncUsernameInput'].map(id => $(`#${id}`).value);
-  return JSON.stringify([provider, ...fields, !!(provider === 'b2' ? $('#b2ApplicationKeyInput').value : $('#cloudSyncPasswordInput').value)]);
+    : provider === 'onedrive'
+      ? ['oneDriveClientIdInput', 'oneDriveTenantInput', 'oneDrivePrefixInput'].map(id => $(`#${id}`).value)
+      : ['cloudSyncEndpointInput', 'cloudSyncUsernameInput'].map(id => $(`#${id}`).value);
+  return JSON.stringify([provider, ...fields, !!(provider === 'b2' ? $('#b2ApplicationKeyInput').value : provider === 'onedrive' ? false : $('#cloudSyncPasswordInput').value)]);
 }
 
 function updateSyncProviderFields() {
@@ -2826,13 +2830,16 @@ function updateSyncProviderFields() {
   if (mobile && provider.value === 'folder') provider.value = 'webdav';
   $('#webdavConnectionFields').hidden = provider.value !== 'webdav';
   $('#b2ConnectionFields').hidden = provider.value !== 'b2';
+  const oneDriveFields = $('#oneDriveConnectionFields');
+  if (oneDriveFields) oneDriveFields.hidden = provider.value !== 'onedrive';
+  if (provider.value !== 'onedrive' && typeof cancelOneDriveAuth === 'function') cancelOneDriveAuth();
   $('#syncFolderActions').hidden = mobile || provider.value !== 'folder';
   $('#backupDirectoryActions').hidden = mobile;
 }
 
 function readSyncConnection() {
   const provider = $('#cloudSyncProviderInput').value;
-  if (isMobileSettings() && provider === 'folder') throw Error('移动端仅支持 WebDAV 或 Backblaze B2 同步');
+  if (isMobileSettings() && provider === 'folder') throw Error('移动端仅支持 WebDAV、Backblaze B2 或 OneDrive 同步');
   if (provider === 'b2') {
     const config = {
       provider,
@@ -2844,6 +2851,16 @@ function readSyncConnection() {
     if (!config.keyId) throw Error('请填写 Backblaze B2 Key ID');
     const applicationKey = $('#b2ApplicationKeyInput').value;
     if (applicationKey !== '') config.password = applicationKey;
+    return config;
+  }
+  if (provider === 'onedrive') {
+    const config = {
+      provider,
+      clientId: $('#oneDriveClientIdInput').value.trim(),
+      tenant: $('#oneDriveTenantInput').value || 'consumers',
+      prefix: $('#oneDrivePrefixInput').value.trim()
+    };
+    if (!config.clientId) throw Error('请填写 OneDrive 应用 Client ID');
     return config;
   }
   const config = { provider, endpoint: $('#cloudSyncEndpointInput').value.trim(), username: $('#cloudSyncUsernameInput').value.trim() };
@@ -2859,6 +2876,111 @@ function readSyncConnection() {
   return config;
 }
 
+function cancelOneDriveAuth(message = '') {
+  if (oneDriveAuthPollTimer) { clearTimeout(oneDriveAuthPollTimer); oneDriveAuthPollTimer = 0; }
+  oneDriveAuthSession = null;
+  const panel = $('#oneDriveAuthPanel');
+  const cancelBtn = $('#oneDriveAuthCancelBtn');
+  const startBtn = $('#oneDriveAuthBtn');
+  if (panel) panel.hidden = true;
+  if (cancelBtn) cancelBtn.hidden = true;
+  if (startBtn) startBtn.disabled = false;
+  if (message && $('#oneDriveAuthMessage')) $('#oneDriveAuthMessage').textContent = message;
+}
+
+async function startSettingsOneDriveAuth() {
+  if (settingsOperationBusy || settingsSyncBusy || settingsLoading) return;
+  let config;
+  try { config = readSyncConnection(); } catch (error) {
+    $('#oneDriveAuthStatus').textContent = `无法发起授权：${error.message}`;
+    return;
+  }
+  if (config.provider !== 'onedrive') return;
+  if (!window.englishAnki.oneDriveStartAuth || !window.englishAnki.oneDrivePollAuth) {
+    $('#oneDriveAuthStatus').textContent = '当前环境尚不支持 OneDrive 设备码登录';
+    return;
+  }
+  cancelOneDriveAuth();
+  $('#oneDriveAuthBtn').disabled = true;
+  $('#oneDriveAuthStatus').textContent = '正在向 Microsoft 请求设备授权码…';
+  const started = await window.englishAnki.oneDriveStartAuth({ clientId: config.clientId, tenant: config.tenant });
+  if (!started?.ok) {
+    $('#oneDriveAuthBtn').disabled = false;
+    $('#oneDriveAuthStatus').textContent = `请求授权码失败：${started?.error || '请检查 Client ID 与网络'}`;
+    return;
+  }
+  const session = {
+    id: Date.now(),
+    clientId: config.clientId,
+    tenant: config.tenant,
+    prefix: config.prefix,
+    deviceCode: started.deviceCode,
+    verificationUri: started.verificationUri,
+    userCode: started.userCode,
+    intervalMs: Math.max(2000, (Number(started.interval) || 5) * 1000),
+    deadline: Date.now() + Math.max(60, Number(started.expiresIn) || 900) * 1000
+  };
+  oneDriveAuthSession = session;
+  $('#oneDriveAuthUri').textContent = session.verificationUri;
+  $('#oneDriveAuthCode').textContent = session.userCode;
+  $('#oneDriveAuthMessage').textContent = '等待你在浏览器中完成授权…';
+  $('#oneDriveAuthPanel').hidden = false;
+  $('#oneDriveAuthCancelBtn').hidden = false;
+
+  const schedulePoll = delay => {
+    if (oneDriveAuthSession !== session) return;
+    oneDriveAuthPollTimer = setTimeout(async () => {
+      if (oneDriveAuthSession !== session) return;
+      if (Date.now() > session.deadline) {
+        cancelOneDriveAuth();
+        $('#oneDriveAuthStatus').textContent = '设备码已过期，请重新发起登录授权。';
+        return;
+      }
+      const polled = await window.englishAnki.oneDrivePollAuth({
+        clientId: session.clientId,
+        tenant: session.tenant,
+        deviceCode: session.deviceCode
+      });
+      if (oneDriveAuthSession !== session) return;
+      if (!polled?.ok) {
+        cancelOneDriveAuth();
+        const reason = polled?.error === 'onedrive-auth-declined' ? '你已取消授权'
+          : polled?.error === 'onedrive-auth-expired' ? '设备码已过期'
+            : `授权失败（${polled?.error || '网络错误'}）`;
+        $('#oneDriveAuthStatus').textContent = reason;
+        return;
+      }
+      if (polled.status === 'pending') { schedulePoll(session.intervalMs); return; }
+      if (polled.status === 'slow_down') { session.intervalMs = Math.min(session.intervalMs + 5000, 30000); schedulePoll(session.intervalMs); return; }
+      if (polled.status === 'authorized' && polled.refreshToken) {
+        try {
+          const status = await window.englishAnki.configureSync({
+            provider: 'onedrive',
+            clientId: session.clientId,
+            tenant: session.tenant,
+            prefix: session.prefix,
+            password: polled.refreshToken
+          });
+          if (status?.ok === false) throw Error(status.error || '保存授权令牌失败');
+          cancelOneDriveAuth();
+          await renderSyncStatus(status);
+          settingsConnectionBaseline = syncConnectionSignature();
+          rememberSettingsFields(['cloudSyncProviderInput', 'oneDriveClientIdInput', 'oneDriveTenantInput', 'oneDrivePrefixInput']);
+          $('#oneDriveAuthStatus').textContent = '已完成 Microsoft 账号授权（令牌已加密保存）。';
+          $('#syncConnectionFeedback').textContent = 'OneDrive 连接已保存，尚不代表数据已同步。请在下方执行同步。';
+        } catch (error) {
+          cancelOneDriveAuth();
+          $('#oneDriveAuthStatus').textContent = `授权已取得，但保存失败：${error.message}`;
+        }
+        return;
+      }
+      cancelOneDriveAuth();
+      $('#oneDriveAuthStatus').textContent = '授权响应无效，请重试。';
+    }, delay);
+  };
+  schedulePoll(session.intervalMs);
+}
+
 async function saveSyncConnection() {
   try {
     const config = readSyncConnection();
@@ -2867,7 +2989,7 @@ async function saveSyncConnection() {
     if (status?.ok === false) throw Error(status.error || '连接配置保存失败');
     await renderSyncStatus(status);
     settingsConnectionBaseline = syncConnectionSignature();
-    rememberSettingsFields(['cloudSyncProviderInput', 'cloudSyncEndpointInput', 'cloudSyncUsernameInput', 'b2BucketIdInput', 'b2KeyIdInput', 'b2PrefixInput']);
+    rememberSettingsFields(['cloudSyncProviderInput', 'cloudSyncEndpointInput', 'cloudSyncUsernameInput', 'b2BucketIdInput', 'b2KeyIdInput', 'b2PrefixInput', 'oneDriveClientIdInput', 'oneDriveTenantInput', 'oneDrivePrefixInput']);
     $('#syncConnectionFeedback').textContent = '传输连接已保存，尚不代表数据已同步。请在下方执行同步。';
     return status;
   } finally {
@@ -2889,7 +3011,9 @@ async function testSettingsSyncConnection() {
     if (!window.englishAnki.testSyncConnection) throw Error('当前版本尚不支持连接测试');
     const result = await window.englishAnki.testSyncConnection(config);
     $('#syncConnectionFeedback').textContent = result?.ok
-      ? config.provider === 'b2' ? 'B2 授权有效，已列出版本并获取上传地址；未上传学习数据。' : '传输连接可用，但尚未保存或同步学习记录。若刚输入过密码，请重新填写后保存连接。'
+      ? config.provider === 'b2' ? 'B2 授权有效，已列出版本并获取上传地址；未上传学习数据。'
+        : config.provider === 'onedrive' ? 'OneDrive 授权有效，已读取应用专属目录；未上传学习数据。'
+          : '传输连接可用，但尚未保存或同步学习记录。若刚输入过密码，请重新填写后保存连接。'
       : `连接测试失败：${result?.error || '请检查连接信息与密钥'}`;
   } catch (error) {
     $('#syncConnectionFeedback').textContent = `连接测试失败：${error.message}`;
@@ -3044,6 +3168,7 @@ function closeModals(force = false) {
     settingsBaseline = null;
     $('#cloudSyncPasswordInput').value = '';
     $('#b2ApplicationKeyInput').value = '';
+    if (typeof cancelOneDriveAuth === 'function') cancelOneDriveAuth();
     document.body.classList.remove('settings-open');
   }
   setBackgroundInert(false);
@@ -3350,6 +3475,14 @@ async function loadIntegrationSettings(token = settingsLoadToken) {
     $('#b2PrefixInput').value = connection.prefix ?? 'english-anki/';
     $('#b2ApplicationKeyInput').value = '';
     $('#b2ApplicationKeyInput').placeholder = connection.hasPassword && connection.provider === 'b2' ? '已保存 Application Key；留空不修改' : '填写 Application Key';
+    if ($('#oneDriveClientIdInput')) $('#oneDriveClientIdInput').value = connection.oneDriveClientId || '';
+    if ($('#oneDriveTenantInput')) $('#oneDriveTenantInput').value = connection.oneDriveTenant || 'consumers';
+    if ($('#oneDrivePrefixInput')) $('#oneDrivePrefixInput').value = connection.oneDrivePrefix ?? 'english-anki/';
+    if ($('#oneDriveAuthStatus')) {
+      $('#oneDriveAuthStatus').textContent = connection.provider === 'onedrive' && connection.hasPassword
+        ? '已授权 OneDrive（刷新令牌已加密保存，无需重复登录）。'
+        : '尚未授权 OneDrive。';
+    }
     $('#syncAutoInput').checked = connection.auto !== false;
     updateSyncProviderFields();
     settingsConnectionBaseline = syncConnectionSignature();
@@ -3614,6 +3747,20 @@ function bindEvents() {
     selectedB2RemoteVersionId = event.target.value;
   });
   $('#testSyncConnectionBtn').addEventListener('click', testSettingsSyncConnection);
+  $('#oneDriveAuthBtn')?.addEventListener('click', startSettingsOneDriveAuth);
+  $('#oneDriveAuthCancelBtn')?.addEventListener('click', () => {
+    cancelOneDriveAuth();
+    $('#oneDriveAuthStatus').textContent = '已取消 OneDrive 授权。';
+  });
+  $('#oneDriveCopyCodeBtn')?.addEventListener('click', async () => {
+    const code = $('#oneDriveAuthCode')?.textContent || '';
+    if (!code) return;
+    try { await navigator.clipboard.writeText(code); toast('授权码已复制'); }
+    catch { toast('请手动复制授权码'); }
+  });
+  $('#oneDriveOpenUriBtn')?.addEventListener('click', () => {
+    if (oneDriveAuthSession?.verificationUri) window.englishAnki.openUpdateDownload(oneDriveAuthSession.verificationUri);
+  });
   $('#saveSyncConnectionBtn').addEventListener('click', async () => {
     if (settingsOperationBusy || settingsSyncBusy || settingsLoading) return;
     settingsOperationBusy = true;
@@ -3808,7 +3955,7 @@ function bindEvents() {
     const examPlan = examStudyPlan($('#examDateInput').value);
     nextSettings.examDate = examPlan?.expired ? '' : $('#examDateInput').value;
     try {
-      if (syncConnectionSignature() !== settingsConnectionBaseline || $('#cloudSyncPasswordInput').value) await saveSyncConnection();
+      if (syncConnectionSignature() !== settingsConnectionBaseline || $('#cloudSyncPasswordInput').value || $('#b2ApplicationKeyInput').value) await saveSyncConnection();
       await window.englishAnki.setSyncAuto($('#syncAutoInput').checked);
       rememberSettingsFields(['syncAutoInput']);
       await window.englishAnki.setUpdatePreferences({ source: $('#updateSourceInput').value.trim(), auto: $('#autoUpdateCheckInput').checked });

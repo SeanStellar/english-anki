@@ -1,9 +1,10 @@
 const { syncStateFor, verifyEnvelope, summarize } = require('./integration-utils');
 const { normalizeB2Config, createB2Transport } = require('./sync-b2');
+const { normalizeOneDriveConfig, startOneDriveDeviceAuth, pollOneDriveDeviceAuth, createOneDriveTransport } = require('./sync-onedrive');
 const FORMAT = 'english-anki-backup-v2';
 const MAX_BYTES = 32 * 1024 * 1024;
 const TIMEOUT_MS = 15000;
-const SAFE_ERRORS = new Set(['invalid-config', 'password-required', 'network-error', 'timeout', 'too-large', 'invalid-remote', 'etag-required', 'conflict', 'observation-required', 'backup-failed', 'local-changed', 'not-configured', 'invalid-local', 'busy', 'credential-unavailable', 'probe-cleanup-failed', 'b2-permission', 'invalid-b2-response', 'b2-version-required']);
+const SAFE_ERRORS = new Set(['invalid-config', 'password-required', 'network-error', 'timeout', 'too-large', 'invalid-remote', 'etag-required', 'conflict', 'observation-required', 'backup-failed', 'local-changed', 'not-configured', 'invalid-local', 'busy', 'credential-unavailable', 'probe-cleanup-failed', 'b2-permission', 'invalid-b2-response', 'b2-version-required', 'onedrive-auth-required', 'onedrive-auth-declined', 'onedrive-auth-expired', 'onedrive-invalid-response', 'onedrive-permission']);
 function fail(code) { throw new Error(code); }
 function safeError(error) { return SAFE_ERRORS.has(error?.message) || /^http-\d{3}$/.test(error?.message || '') ? error.message : 'network-error'; }
 function normalizeConfig(value = {}) {
@@ -114,23 +115,64 @@ function createSyncController(options) {
     if (busy) return { ok: false, state: 'error', error: 'busy' };
     busy = true; try { return await work(); } finally { busy = false; }
   }
-  function isCloud(p) { return ['webdav', 'b2'].includes(p.provider); }
-  function credentialKey(p) { return p.provider === 'b2' ? `b2|${p.bucketId || ''}|${p.keyId || ''}|${p.prefix || ''}` : `${p.endpoint || ''}|${p.username || ''}`; }
-  function identity(p) {
-    return p.provider === 'b2'
-      ? `${p.connectionId || ''}|b2|${p.bucketId || ''}|${p.keyId || ''}|${p.prefix || ''}`
-      : `${p.connectionId || ''}|${p.provider}|${p.endpoint}|${p.username}`;
+  function isCloud(p) { return ['webdav', 'b2', 'onedrive'].includes(p.provider); }
+  function savedConfig(p) {
+    if (p.provider === 'onedrive') {
+      return { provider: 'onedrive', clientId: p.oneDriveClientId || '', tenant: p.oneDriveTenant || 'consumers', prefix: p.oneDrivePrefix ?? 'english-anki/' };
+    }
+    return p;
   }
-  function normalizeConnection(config) { return config.provider === 'b2' ? normalizeB2Config(config) : normalizeConfig(config); }
+  function credentialKey(p) {
+    if (p.provider === 'b2') return `b2|${p.bucketId || ''}|${p.keyId || ''}|${p.prefix || ''}`;
+    if (p.provider === 'onedrive') {
+      const tenant = p.oneDriveTenant ?? p.tenant ?? 'consumers';
+      const clientId = p.oneDriveClientId ?? p.clientId ?? '';
+      const prefix = p.oneDrivePrefix ?? p.prefix ?? '';
+      return `onedrive|${tenant}|${clientId}|${prefix}`;
+    }
+    return `${p.endpoint || ''}|${p.username || ''}`;
+  }
+  function identity(p) {
+    if (p.provider === 'b2') return `${p.connectionId || ''}|b2|${p.bucketId || ''}|${p.keyId || ''}|${p.prefix || ''}`;
+    if (p.provider === 'onedrive') return `${p.connectionId || ''}|onedrive|${p.oneDriveTenant || 'consumers'}|${p.oneDriveClientId || ''}|${p.oneDrivePrefix ?? ''}`;
+    return `${p.connectionId || ''}|${p.provider}|${p.endpoint}|${p.username}`;
+  }
+  function normalizeConnection(config) {
+    if (config.provider === 'b2') return normalizeB2Config(config);
+    if (config.provider === 'onedrive') return normalizeOneDriveConfig(config);
+    return normalizeConfig(config);
+  }
   function base(p) {
-    const configured = p.provider === 'b2' ? !!(p.bucketId && p.keyId) : p.provider === 'webdav' && !!p.endpoint;
-    return { provider: p.provider || 'folder', configured, directory: p.provider === 'b2' ? (configured ? `B2 / ${p.bucketId} / ${p.prefix || ''}` : '') : p.endpoint || '', auto: p.syncAuto !== false, localModifiedAt: 0, remoteModifiedAt: 0, remoteIntegrity: '', localMeta: null, remoteMeta: null, lastSyncedAt: p.lastSyncedAt || 0, credentialStorage: options.credentialStorage || 'encrypted' };
+    const configured = p.provider === 'b2'
+      ? !!(p.bucketId && p.keyId)
+      : p.provider === 'onedrive'
+        ? !!p.oneDriveClientId
+        : p.provider === 'webdav' && !!p.endpoint;
+    const directory = p.provider === 'b2'
+      ? (configured ? `B2 / ${p.bucketId} / ${p.prefix || ''}` : '')
+      : p.provider === 'onedrive'
+        ? (configured ? `OneDrive AppFolder / ${p.oneDrivePrefix || ''}` : '')
+        : p.endpoint || '';
+    return { provider: p.provider || 'folder', configured, directory, auto: p.syncAuto !== false, localModifiedAt: 0, remoteModifiedAt: 0, remoteIntegrity: '', localMeta: null, remoteMeta: null, lastSyncedAt: p.lastSyncedAt || 0, credentialStorage: options.credentialStorage || 'encrypted' };
   }
   function versionViews(remote) { return (remote?.versions || []).map(({ id, checksum, meta, modifiedAt }) => ({ id, checksum, meta, modifiedAt })); }
   async function transport(p, config) {
-    const normalized = normalizeConnection(config || p);
-    const same = normalized.provider === p.provider && credentialKey(normalized) === credentialKey(normalizeConnection(p));
-    const secret = normalized.password === undefined ? (same ? await credentials.get(credentialKey(p)) : '') : normalized.password;
+    const normalized = normalizeConnection(config || savedConfig(p));
+    const savedKey = credentialKey(p);
+    const same = normalized.provider === p.provider && (() => {
+      try { return credentialKey(normalized) === credentialKey(normalizeConnection(savedConfig(p))); }
+      catch { return false; }
+    })();
+    const secret = normalized.password === undefined ? (same ? await credentials.get(savedKey) : '') : normalized.password;
+    if (normalized.provider === 'onedrive') {
+      return createOneDriveTransport({
+        config: { ...normalized, password: secret },
+        request,
+        checksumFor,
+        isLearningData,
+        onTokenRotated: same ? async nextToken => { await credentials.set(nextToken, savedKey); } : undefined
+      });
+    }
     const createTransport = normalized.provider === 'b2' ? createB2Transport : createWebDavTransport;
     return createTransport({ config: { ...normalized, password: secret }, request, checksumFor, isLearningData });
   }
@@ -156,26 +198,38 @@ function createSyncController(options) {
   async function status() { try { return await snapshot(); } catch (error) { return errorResult(error); } }
   async function preferences() {
     const p = await loadPreferences();
-    return { provider: p.provider || 'folder', endpoint: p.endpoint || '', username: p.username || '', bucketId: p.bucketId || '', keyId: p.keyId || '', prefix: p.prefix ?? 'english-anki/', hasPassword: isCloud(p) && !!(await credentials.get(credentialKey(p))), auto: p.syncAuto !== false, credentialStorage: options.credentialStorage || 'encrypted' };
+    return { provider: p.provider || 'folder', endpoint: p.endpoint || '', username: p.username || '', bucketId: p.bucketId || '', keyId: p.keyId || '', prefix: p.prefix ?? 'english-anki/', oneDriveClientId: p.oneDriveClientId || '', oneDriveTenant: p.oneDriveTenant || 'consumers', oneDrivePrefix: p.oneDrivePrefix ?? 'english-anki/', hasPassword: isCloud(p) && !!(await credentials.get(credentialKey(p))), auto: p.syncAuto !== false, credentialStorage: options.credentialStorage || 'encrypted' };
   }
   async function configure(config = {}) {
     return exclusive(async () => {
       const p = await loadPreferences();
-      if (!['folder', 'webdav', 'b2'].includes(config.provider)) fail('invalid-config');
+      if (!['folder', 'webdav', 'b2', 'onedrive'].includes(config.provider)) fail('invalid-config');
       if (config.provider === 'folder') {
         await savePreferences({ provider: 'folder', syncAuto: false, lastSyncChecksum: '', lastSyncedAt: 0, connectionId: `${Date.now()}-${Math.random()}` });
         return { ...base({ ...p, provider: 'folder', syncAuto: false, lastSyncedAt: 0 }), state: 'disabled' };
       }
       const next = normalizeConnection(config);
       const changed = p.provider !== next.provider || credentialKey(p) !== credentialKey(next);
-      if (changed && next.password === undefined) fail('password-required');
+      if (changed && next.password === undefined) fail(next.provider === 'onedrive' ? 'onedrive-auth-required' : 'password-required');
       if (next.password !== undefined) await credentials.set(next.password, credentialKey(next));
-      else if (!await credentials.get(credentialKey(p))) fail('password-required');
-      const patch = next.provider === 'b2' ? { provider: 'b2', bucketId: next.bucketId, keyId: next.keyId, prefix: next.prefix } : { provider: 'webdav', endpoint: next.endpoint, username: next.username };
+      else if (!await credentials.get(credentialKey(p))) fail(next.provider === 'onedrive' ? 'onedrive-auth-required' : 'password-required');
+      const patch = next.provider === 'b2'
+        ? { provider: 'b2', bucketId: next.bucketId, keyId: next.keyId, prefix: next.prefix }
+        : next.provider === 'onedrive'
+          ? { provider: 'onedrive', oneDriveClientId: next.clientId, oneDriveTenant: next.tenant, oneDrivePrefix: next.prefix }
+          : { provider: 'webdav', endpoint: next.endpoint, username: next.username };
       if (changed || next.password !== undefined) Object.assign(patch, { syncAuto: false, lastSyncChecksum: '', lastSyncedAt: 0, connectionId: `${Date.now()}-${Math.random()}` });
       await savePreferences(patch);
       return { ...base(await loadPreferences()), state: 'not-tested' };
     });
+  }
+  async function startOneDriveAuth(config = {}) {
+    try { return { ok: true, ...(await startOneDriveDeviceAuth({ clientId: config.clientId, tenant: config.tenant, request })) }; }
+    catch (error) { return { ok: false, error: safeError(error) }; }
+  }
+  async function pollOneDriveAuth(config = {}) {
+    try { return { ok: true, ...(await pollOneDriveDeviceAuth({ clientId: config.clientId, tenant: config.tenant, deviceCode: config.deviceCode, request })) }; }
+    catch (error) { return { ok: false, error: safeError(error) }; }
   }
   async function testConnection(config) {
     try { const p = await loadPreferences(); return await (await transport(p, config)).test(); }
@@ -246,7 +300,7 @@ function createSyncController(options) {
       return { ...s, ok: false, action: s.state };
     });
   }
-  return { preferences, configure, testConnection, status, push: value => exclusive(() => pushInternal(value)), pull: value => exclusive(() => pullInternal(value)), autoSync,
+  return { preferences, configure, testConnection, startOneDriveAuth, pollOneDriveAuth, status, push: value => exclusive(() => pushInternal(value)), pull: value => exclusive(() => pullInternal(value)), autoSync,
     setAuto: enabled => exclusive(async () => { await savePreferences({ syncAuto: !!enabled }); return status(); }) };
 }
-module.exports = { normalizeConfig, createFetchRequest, createCapacitorRequest, createWebDavTransport, createSyncController, verifyEnvelope, summarize };
+module.exports = { normalizeConfig, createFetchRequest, createCapacitorRequest, createWebDavTransport, createSyncController, verifyEnvelope, summarize, startOneDriveDeviceAuth, pollOneDriveDeviceAuth };

@@ -146,12 +146,15 @@ function integrationPreferencesFile() {
 function readIntegrationPreferences() {
   const saved = readJsonFile(integrationPreferencesFile()) || {};
   return {
-    provider: saved.provider === 'b2' ? 'b2' : saved.provider === 'webdav' ? 'webdav' : 'folder',
+    provider: ['b2', 'webdav', 'onedrive'].includes(saved.provider) ? saved.provider : 'folder',
     endpoint: typeof saved.endpoint === 'string' ? saved.endpoint : '',
     username: typeof saved.username === 'string' ? saved.username : '',
     bucketId: typeof saved.bucketId === 'string' ? saved.bucketId : '',
     keyId: typeof saved.keyId === 'string' ? saved.keyId : '',
     prefix: typeof saved.prefix === 'string' ? saved.prefix : '',
+    oneDriveClientId: typeof saved.oneDriveClientId === 'string' ? saved.oneDriveClientId : '',
+    oneDriveTenant: typeof saved.oneDriveTenant === 'string' ? saved.oneDriveTenant : 'consumers',
+    oneDrivePrefix: typeof saved.oneDrivePrefix === 'string' ? saved.oneDrivePrefix : 'english-anki/',
     connectionId: typeof saved.connectionId === 'string' ? saved.connectionId : '',
     lastSyncedAt: Number(saved.lastSyncedAt) || 0,
     webdavSecret: typeof saved.webdavSecret === 'string' ? saved.webdavSecret : '',
@@ -256,10 +259,10 @@ async function configureSync(config) {
   return config?.provider === 'folder' ? folderSyncStatus() : result;
 }
 async function syncStatus() {
-  return ['webdav', 'b2'].includes(readIntegrationPreferences().provider) ? webdavSync.status() : folderSyncStatus();
+  return ['webdav', 'b2', 'onedrive'].includes(readIntegrationPreferences().provider) ? webdavSync.status() : folderSyncStatus();
 }
 async function pushSyncData(options) {
-  if (['webdav', 'b2'].includes(readIntegrationPreferences().provider)) return webdavSync.push(options);
+  if (['webdav', 'b2', 'onedrive'].includes(readIntegrationPreferences().provider)) return webdavSync.push(options);
   try {
     const preferences = readIntegrationPreferences();
     const local = localDataSnapshot();
@@ -272,7 +275,7 @@ async function pushSyncData(options) {
   } catch (error) { return { ok: false, error: error.message, ...folderSyncStatus() }; }
 }
 async function pullSyncData(options) {
-  if (['webdav', 'b2'].includes(readIntegrationPreferences().provider)) return webdavSync.pull(options);
+  if (['webdav', 'b2', 'onedrive'].includes(readIntegrationPreferences().provider)) return webdavSync.pull(options);
   try {
     const preferences = readIntegrationPreferences();
     const remote = inspectSyncFile(syncDataFile(preferences.syncDirectory));
@@ -290,7 +293,7 @@ async function pullSyncData(options) {
   } catch (error) { return { ok: false, error: error.message, ...folderSyncStatus() }; }
 }
 async function autoSyncData(allowPull = true) {
-  if (['webdav', 'b2'].includes(readIntegrationPreferences().provider)) return webdavSync.autoSync(allowPull);
+  if (['webdav', 'b2', 'onedrive'].includes(readIntegrationPreferences().provider)) return webdavSync.autoSync(allowPull);
   const status = folderSyncStatus();
   if (!status.configured || !status.auto) return { ok: true, action: 'disabled', ...status };
   if (status.state === 'local-only' || status.state === 'local-newer') return pushSyncData();
@@ -805,6 +808,8 @@ ipcMain.handle('data:restore-backup', (_event, name) => {
 ipcMain.handle('sync:preferences', () => syncPreferences());
 ipcMain.handle('sync:configure', (_event, config) => configureSync(config));
 ipcMain.handle('sync:test-connection', (_event, config) => webdavSync.testConnection(config));
+ipcMain.handle('sync:onedrive-start-auth', (_event, config) => webdavSync.startOneDriveAuth(config));
+ipcMain.handle('sync:onedrive-poll-auth', (_event, config) => webdavSync.pollOneDriveAuth(config));
 ipcMain.handle('sync:status', () => syncStatus());
 ipcMain.handle('sync:choose-directory', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
@@ -827,7 +832,7 @@ ipcMain.handle('sync:reset-directory', async () => {
   return syncStatus();
 });
 ipcMain.handle('sync:set-auto', (_event, enabled) => {
-  if (['webdav', 'b2'].includes(readIntegrationPreferences().provider)) return webdavSync.setAuto(enabled);
+  if (['webdav', 'b2', 'onedrive'].includes(readIntegrationPreferences().provider)) return webdavSync.setAuto(enabled);
   writeIntegrationPreferences({ syncAuto: !!enabled });
   return syncStatus();
 });
