@@ -20,6 +20,9 @@ const GITHUB_LATEST_URL = 'https://github.com/SeanStellar/english-anki/releases/
 const GITHUB_ATOM_URL = 'https://github.com/SeanStellar/english-anki/releases.atom';
 
 const fsrsApi = createFsrsApi();
+if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+  navigator.storage.persist().catch(() => {});
+}
 
 function nativePlugins() {
   if (!window.Capacitor?.isNativePlatform?.()) return null;
@@ -408,6 +411,7 @@ async function exportData(data) {
   const plugins = nativePlugins();
   if (plugins?.Filesystem) {
     let written = null;
+    let savedInDocuments = false;
     try {
       written = await plugins.Filesystem.writeFile({
         path: fileName,
@@ -416,6 +420,7 @@ async function exportData(data) {
         encoding: 'utf8',
         recursive: true
       });
+      savedInDocuments = !!written;
     } catch {}
     if (!written) {
       try {
@@ -432,7 +437,9 @@ async function exportData(data) {
         try {
           await plugins.Share.share({
             title: '英语 Anki 学习记录',
-            text: '学习记录已保存到设备「文档」目录，也可以直接分享。',
+            text: savedInDocuments
+              ? '学习记录已保存到设备「文档 / 文件」目录，也可以直接分享。'
+              : '学习记录已临时生成，可通过系统菜单保存或分享。',
             files: [written.uri],
             dialogTitle: '导出学习记录'
           });
@@ -586,6 +593,12 @@ window.englishAnki = {
     }
   },
   setZoomFactor: factor => {
+    // iOS/移动端禁用 CSS documentElement.style.zoom，避免 WKWebView 双击/横屏下视口与点击坐标错乱。
+    if (isNative() || ['ios', 'android'].includes(Capacitor.getPlatform())) {
+      document.documentElement.style.zoom = '';
+      document.documentElement.style.setProperty('--app-zoom-factor', '1');
+      return;
+    }
     document.documentElement.style.zoom = String(factor);
   },
   defaultFsrsWeights: fsrsApi.defaultFsrsWeights,

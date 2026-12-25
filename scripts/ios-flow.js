@@ -67,8 +67,10 @@ async function main() {
         { name: 'App', methods: [{ name: 'addListener', rtype: 'callback' }, { name: 'exitApp', rtype: 'promise' }] },
         { name: 'CapacitorHttp', methods: [{ name: 'request', rtype: 'promise' }, { name: 'get', rtype: 'promise' }] },
         { name: 'ScreenOrientation', methods: [{ name: 'lock', rtype: 'promise' }, { name: 'unlock', rtype: 'promise' }] },
-        { name: 'TextToSpeech', methods: [{ name: 'speak', rtype: 'promise' }] }
+        { name: 'TextToSpeech', methods: [{ name: 'speak', rtype: 'promise' }] },
+        { name: 'SystemBars', methods: [{ name: 'setStyle', rtype: 'promise' }] }
       ];
+      window.__iosMock.systemBarStyles = [];
       window.Capacitor = {
         PluginHeaders: headers,
         Plugins: {},
@@ -76,6 +78,10 @@ async function main() {
           if (pluginName === 'SyncCredentials') {
             if (method === 'set') { secrets.set(options.key, options.password); return {}; }
             if (method === 'get') return { password: secrets.get(options.key) || '' };
+          }
+          if (pluginName === 'SystemBars' && method === 'setStyle') {
+            window.__iosMock.systemBarStyles.push(options.style);
+            return {};
           }
           if (pluginName === 'App' && method === 'exitApp') return {};
           if (pluginName === 'ScreenOrientation') return {};
@@ -107,10 +113,53 @@ async function main() {
     assert.equal(await page.evaluate(() => window.englishAnki.platform), 'ios');
     assert.equal(await page.evaluate(() => window.englishAnki.isNativePlatform), true);
     assert.equal(await page.evaluate(() => document.body.classList.contains('ios-app')), true);
-    console.log('PASS iOS 原生平台与 ios-app 标识识别');
+    const vpContent = await page.evaluate(() => document.querySelector('meta[name="viewport"]')?.getAttribute('content') || '');
+    assert.match(vpContent, /minimum-scale=1\.0/);
+    assert.match(vpContent, /maximum-scale=1\.0/);
+    assert.match(vpContent, /user-scalable=no/);
+    assert.match(vpContent, /viewport-fit=cover/);
+    const minWidths = await page.evaluate(() => ({
+      html: getComputedStyle(document.documentElement).minWidth,
+      body: getComputedStyle(document.body).minWidth,
+      zoom: document.documentElement.style.zoom,
+      touchAction: getComputedStyle(document.body).touchAction
+    }));
+    assert.equal(minWidths.html, '0px');
+    assert.equal(minWidths.body, '0px');
+    assert.equal(minWidths.zoom, '');
+    assert.match(minWidths.touchAction, /manipulation/);
+    console.log('PASS iOS 原生平台、ios-app、viewport 防缩放与 CSS 基线校验');
 
-    // iPhone 竖屏无横向溢出
-    for (const viewport of [{ width: 390, height: 844 }, { width: 932, height: 430 }]) {
+    // 即使保存了桌面端 zoom=1.3 或处于 iPad 宽屏，iOS 下也绝不应用 CSS zoom 放大
+    await page.setViewportSize({ width: 1194, height: 834 });
+    const forcedZoom = await page.evaluate(() => {
+      state.settings.zoom = '1.3';
+      const result = applyZoom();
+      return { result, styleZoom: document.documentElement.style.zoom, varZoom: document.documentElement.style.getPropertyValue('--app-zoom-factor') };
+    });
+    assert.equal(forcedZoom.result, 1);
+    assert.equal(forcedZoom.styleZoom, '');
+    assert.equal(forcedZoom.varZoom, '1');
+    // 主题切换同步 theme-color 与状态栏样式（MutationObserver 为微任务异步触发）
+    await page.evaluate(() => document.body.classList.add('dark'));
+    await page.waitForTimeout(80);
+    const themeCheck = await page.evaluate(() => document.querySelector('meta[name="theme-color"]')?.getAttribute('content'));
+    assert.equal(themeCheck, '#07110e');
+    await page.evaluate(() => document.body.classList.remove('dark'));
+    await page.waitForTimeout(80);
+    const themeLight = await page.evaluate(() => document.querySelector('meta[name="theme-color"]')?.getAttribute('content'));
+    assert.equal(themeLight, '#f4f4ee');
+    const barStyles = await page.evaluate(() => window.__iosMock.systemBarStyles);
+    assert.ok(barStyles.includes('DARK') && barStyles.includes('LIGHT'), `状态栏未同步切换: ${JSON.stringify(barStyles)}`);
+    console.log('PASS iOS 禁用 CSS zoom 放大与深色/浅色状态栏联动');
+
+    // 多视口（iPhone 竖/横 + iPad 竖/横）无横向溢出
+    for (const viewport of [
+      { width: 390, height: 844 },
+      { width: 932, height: 430 },
+      { width: 820, height: 1180 },
+      { width: 1194, height: 834 }
+    ]) {
       await page.setViewportSize(viewport);
       const size = await page.locator('#settingsModal > .modal').evaluate(el => {
         const r = el.getBoundingClientRect();
@@ -120,7 +169,18 @@ async function main() {
       assert.ok(size.scrollW <= size.vw + 1, `iOS 设置横向溢出: ${JSON.stringify(size)}`);
     }
     await page.setViewportSize({ width: 390, height: 844 });
-    console.log('PASS iPhone 竖屏 390×844 与横屏 932×430 无横向溢出');
+    console.log('PASS iPhone 竖/横 与 iPad 竖/横 4 视口无横向溢出');
+
+    // 验证 dblclick / gesturestart 被拦截（cancelable 事件被 preventDefault）
+    const prevented = await page.evaluate(() => {
+      const dbl = new MouseEvent('dblclick', { bubbles: true, cancelable: true });
+      document.body.dispatchEvent(dbl);
+      const gest = new Event('gesturestart', { bubbles: true, cancelable: true });
+      document.dispatchEvent(gest);
+      return { dbl: dbl.defaultPrevented, gest: gest.defaultPrevented };
+    });
+    assert.deepEqual(prevented, { dbl: true, gest: true });
+    console.log('PASS iOS 双击与捏合手势事件拦截生效');
 
     // 进入数据同步，配置 B2
     await page.locator('[data-settings-category="sync"]').click();

@@ -8,14 +8,112 @@
   document.body.dataset.platform = platform;
 
   var native = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+  var plugins = (window.Capacitor && window.Capacitor.Plugins) || {};
 
-  // iOS 软键盘弹起时确保聚焦输入框滚入可视区域，避免设置页底部表单被遮挡。
+  // 双重锁定 viewport，防止系统/第三方环境覆盖或丢失禁止缩放属性。
+  function enforceViewportMeta() {
+    try {
+      var meta = document.querySelector('meta[name="viewport"]');
+      var content = 'width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+      if (meta) {
+        if (meta.getAttribute('content') !== content) meta.setAttribute('content', content);
+      } else if (document.head) {
+        meta = document.createElement('meta');
+        meta.name = 'viewport';
+        meta.content = content;
+        document.head.appendChild(meta);
+      }
+    } catch (e) {}
+  }
+  enforceViewportMeta();
+
+  // 彻底阻止 Safari / WKWebView 双指捏合缩放手势。
+  ['gesturestart', 'gesturechange', 'gestureend'].forEach(function (name) {
+    document.addEventListener(name, function (event) {
+      if (event.cancelable) event.preventDefault();
+    }, { passive: false });
+  });
+  document.addEventListener('touchstart', function (event) {
+    if (event.touches && event.touches.length > 1 && event.cancelable) {
+      event.preventDefault();
+    }
+  }, { passive: false });
+  document.addEventListener('dblclick', function (event) {
+    var target = event.target;
+    if (target && /^(INPUT|TEXTAREA)$/.test(target.tagName)) return;
+    if (event.cancelable) event.preventDefault();
+  }, { passive: false });
+
+  // 同步 visualViewport 高度，解决 iOS 软键盘弹出遮挡底部表单及收起后页面停在半空的问题。
+  var baseViewportHeight = window.innerHeight || 0;
+  function syncVisualViewport() {
+    var vv = window.visualViewport;
+    if (!vv) return;
+    var height = Math.round(vv.height);
+    if (height > 0) {
+      document.documentElement.style.setProperty('--vvh', height + 'px');
+    }
+    var active = document.activeElement;
+    var inputFocused = !!(active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) && active.type !== 'checkbox' && active.type !== 'hidden');
+    var kbOpen = inputFocused && (window.innerHeight - vv.height > 120 || (baseViewportHeight > 0 && baseViewportHeight - vv.height > 150));
+    if (!inputFocused && vv.height > baseViewportHeight) baseViewportHeight = vv.height;
+    document.body.classList.toggle('keyboard-open', kbOpen);
+    if (!inputFocused && (vv.offsetTop > 0 || window.scrollY > 0 || window.scrollX > 0)) {
+      window.scrollTo(0, 0);
+    }
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncVisualViewport);
+    window.visualViewport.addEventListener('scroll', syncVisualViewport);
+    syncVisualViewport();
+  }
+  window.addEventListener('resize', syncVisualViewport);
+  window.addEventListener('orientationchange', function () {
+    setTimeout(function () {
+      baseViewportHeight = window.innerHeight || baseViewportHeight;
+      enforceViewportMeta();
+      window.scrollTo(0, 0);
+      syncVisualViewport();
+    }, 180);
+  });
+
+  // 同步深色/浅色主题到 <meta name="theme-color"> 与 iOS/Android 原生状态栏文字颜色。
+  function syncThemeChrome() {
+    var dark = document.body.classList.contains('dark');
+    var color = dark ? '#07110e' : '#f4f4ee';
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (!meta && document.head) {
+      meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      document.head.appendChild(meta);
+    }
+    if (meta) meta.setAttribute('content', color);
+    if (native && plugins.SystemBars && typeof plugins.SystemBars.setStyle === 'function') {
+      // Capacitor 8：DARK = 浅色文字配深色背景，LIGHT = 深色文字配浅色背景。
+      Promise.resolve(plugins.SystemBars.setStyle({ style: dark ? 'DARK' : 'LIGHT' })).catch(function () {});
+    }
+  }
+  new MutationObserver(syncThemeChrome).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  syncThemeChrome();
+
+  // iOS 软键盘弹起时确保聚焦输入框滚入可视区域；失焦后将视口复位防止漂移。
   document.addEventListener('focusin', function (event) {
     var el = event.target;
     if (!el || !/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.type === 'checkbox' || el.type === 'hidden') return;
     setTimeout(function () {
+      syncVisualViewport();
       try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { try { el.scrollIntoView(); } catch (_) {} }
     }, 260);
+  });
+  document.addEventListener('focusout', function () {
+    setTimeout(function () {
+      var active = document.activeElement;
+      if (!active || !/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
+        document.body.classList.remove('keyboard-open');
+        window.scrollTo(0, 0);
+        syncVisualViewport();
+      }
+    }, 120);
   });
 
   if (isIos) {
@@ -25,10 +123,9 @@
       if (!event.touches || event.touches.length !== 1) { edgeStart = null; return; }
       var touch = event.touches[0];
       var width = window.innerWidth || 0;
-      var fromEdge = touch.clientX <= 28;
-      // iPhone 横屏刘海区域留出 34pt，手势从安全区以内开始判定。
-      var landscapeLeftGuard = window.innerHeight < 520 && width > window.innerHeight ? 36 : 28;
-      fromEdge = touch.clientX <= landscapeLeftGuard;
+      // iPhone 横屏刘海/灵动岛区域留出更宽的手势起始带，避免被安全区吃掉。
+      var landscapeLeftGuard = window.innerHeight < 540 && width > window.innerHeight ? 48 : 28;
+      var fromEdge = touch.clientX <= landscapeLeftGuard;
       edgeStart = fromEdge ? { x: touch.clientX, y: touch.clientY, time: Date.now() } : null;
     }, { passive: true });
     document.addEventListener('touchend', function (event) {
@@ -62,7 +159,6 @@
 
   if (!native) return;
 
-  var plugins = window.Capacitor.Plugins || {};
   var screenOrientation = plugins.ScreenOrientation;
   var appPlugin = plugins.App;
 

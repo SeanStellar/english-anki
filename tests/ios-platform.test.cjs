@@ -169,9 +169,47 @@ test('iOS 文件位置说明、Xcode 工程配置与插件注册完整一致', (
   assert.doesNotMatch(swiftPlugin, /kSecAttrSynchronizable\s*as String:\s*true/);
 
   const workflow = fs.readFileSync(path.join(ROOT, '.github/workflows/ios.yml'), 'utf8');
-  assert.match(workflow, /npm run mobile:sync:ios/);
+  assert.match(workflow, /cap sync ios/);
 
   const mobileEnhance = fs.readFileSync(path.join(ROOT, 'mobile/mobile-enhance.js'), 'utf8');
   assert.match(mobileEnhance, /'landscape-primary'/);
   assert.match(mobileEnhance, /'portrait-primary'/);
+  assert.match(mobileEnhance, /gesturestart/);
+  assert.match(mobileEnhance, /visualViewport/);
+  assert.match(mobileEnhance, /SystemBars\.setStyle/);
+  assert.match(mobileEnhance, /addEventListener\('dblclick'/);
+
+  const capConfig = JSON.parse(fs.readFileSync(path.join(ROOT, 'capacitor.config.json'), 'utf8'));
+  assert.equal(capConfig.ios.zoomEnabled, false);
+  assert.equal(capConfig.ios.scrollEnabled, false);
+  assert.equal(capConfig.ios.allowsLinkPreview, false);
+  assert.equal(capConfig.ios.preferredContentMode, 'mobile');
+
+  const buildMobile = fs.readFileSync(path.join(ROOT, 'scripts/build-mobile.js'), 'utf8');
+  assert.match(buildMobile, /minimum-scale=1\.0,\s*maximum-scale=1\.0,\s*user-scalable=no,\s*viewport-fit=cover/);
+
+  assert.match(vc, /LockedZoomScrollViewDelegate/);
+  assert.match(vc, /func viewForZooming\(in scrollView: UIScrollView\) -> UIView\?/);
+  assert.match(vc, /sv\.bouncesZoom = false/);
+  assert.match(vc, /sv\.maximumZoomScale = 1\.0/);
+  assert.match(vc, /numberOfTapsRequired == 2/);
+  assert.match(vc, /allowsBackForwardNavigationGestures = false/);
+
+  const appDelegate = fs.readFileSync(path.join(ROOT, 'ios/App/App/AppDelegate.swift'), 'utf8');
+  assert.match(appDelegate, /AVAudioSession\.sharedInstance\(\)\.setCategory\(\.playback/);
+  assert.match(plist, /<key>ITSAppUsesNonExemptEncryption<\/key>\s*<false\/>/);
+  assert.match(plist, /<key>UIStatusBarStyle<\/key>\s*<string>UIStatusBarStyleDarkContent<\/string>/);
+
+  const mobileCss = fs.readFileSync(path.join(ROOT, 'mobile/mobile.css'), 'utf8');
+  assert.match(mobileCss, /html,\s*body,\s*body\.mobile-app\s*\{[^}]*min-width:\s*0\s*!important/s);
+  assert.match(mobileCss, /touch-action:\s*manipulation/);
+  assert.match(mobileCss, /--vvh/);
+  assert.match(mobileCss, /body\.mobile-app\.keyboard-open/);
+
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'renderer/index.html'), 'utf8');
+  for (const id of ['cloudSyncEndpointInput', 'cloudSyncUsernameInput', 'b2BucketIdInput', 'b2KeyIdInput', 'b2PrefixInput', 'oneDriveClientIdInput', 'oneDrivePrefixInput']) {
+    const tag = indexHtml.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`))?.[0] || '';
+    assert.match(tag, /autocapitalize="none"/, `${id} 应禁用自动大写`);
+    assert.match(tag, /autocorrect="off"/, `${id} 应禁用自动纠错`);
+  }
 });

@@ -1169,3 +1169,139 @@ body.ios-app #oneDriveAuthCode {
   -webkit-user-select: all;
   word-break: break-all;
 }
+
+/* ===== iOS / 移动端深度体验与防缩放加固 ===== */
+/* 彻底解除桌面 styles.css 中 html, body { min-width: 900px } 的约束（兼容 iOS 15.0+、iPad 分屏与大屏横屏） */
+html,
+body,
+body.mobile-app {
+  min-width: 0 !important;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+
+/* 全局禁用双击放大延迟与非输入区域误选中/长按菜单 */
+body.mobile-app *,
+body.mobile-app *::before,
+body.mobile-app *::after {
+  -webkit-tap-highlight-color: transparent;
+}
+body.mobile-app :is(button, a, [role="button"], .nav-item, .deck-card, .study-choice, .rating-button, .word-card, .topbar, .sidebar, .settings-nav) {
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+body.mobile-app :is(input, textarea, select, [contenteditable="true"], #oneDriveAuthCode, #syncLocationLabel, #backupLocationLabel) {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+/* 内部滚动容器保持顺滑原生回弹，不把滚动穿透到外层 WebView */
+body.mobile-app .main-content,
+body.mobile-app #settingsModal.settings-screen .settings-body,
+body.mobile-app #settingsModal.settings-screen .settings-content,
+body.mobile-app .modal {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+body.mobile-app .word-table-wrap {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
+}
+
+/* 统一使用 dynamic viewport；仅在软键盘真正弹出时收窄到 visualViewport 高度，避免转屏瞬间滞后 */
+body.mobile-app .app-shell,
+body.mobile-app #settingsModal.settings-screen .settings-shell {
+  height: 100dvh;
+}
+body.mobile-app.keyboard-open .app-shell,
+body.mobile-app.keyboard-open #settingsModal.settings-screen .settings-shell {
+  height: var(--vvh, 100dvh);
+}
+body.mobile-app .modal-backdrop {
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+body.mobile-app .modal {
+  max-height: calc(var(--vvh, 100dvh) - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+}
+body.mobile-app .sync-progress-overlay {
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+
+/* 移动端内容左右避让横屏刘海/灵动岛，底部避让 Home Indicator */
+body.mobile-app .view {
+  padding-left: max(14px, env(safe-area-inset-left));
+  padding-right: max(14px, env(safe-area-inset-right));
+}
+body.mobile-app .sidebar {
+  padding-left: max(5px, env(safe-area-inset-left));
+  padding-right: max(5px, env(safe-area-inset-right));
+  padding-bottom: max(6px, env(safe-area-inset-bottom));
+}
+body.mobile-app #settingsModal.settings-screen .settings-header {
+  padding-left: max(14px, env(safe-area-inset-left));
+  padding-right: max(14px, env(safe-area-inset-right));
+}
+body.mobile-app #settingsModal.settings-screen .settings-content {
+  padding-left: max(18px, env(safe-area-inset-left));
+  padding-right: max(18px, env(safe-area-inset-right));
+  padding-bottom: calc(36px + env(safe-area-inset-bottom));
+}
+
+/* iOS 软键盘打开时隐藏固定底栏，避免顶到输入框上面遮挡视野 */
+body.mobile-app.keyboard-open .sidebar {
+  display: none !important;
+}
+body.mobile-app.keyboard-open .main-content {
+  padding-bottom: 12px !important;
+}
+body.mobile-app.keyboard-open #settingsModal.settings-screen .settings-content {
+  padding-bottom: 120px;
+}
+
+/* iOS 原生 WebView 已有精确屏幕尺寸，隐藏仅桌面使用的界面缩放设置避免误导 */
+body.ios-app #settings-display .setting-row:has(#zoomInput) {
+  display: none;
+}
+
+/* iOS 端保留按钮按压反馈，关闭悬停位移卡顿 */
+body.ios-app .rating-button:active,
+body.ios-app .primary-button:active,
+body.ios-app .secondary-button:active,
+body.ios-app .nav-item:active {
+  transform: scale(0.97);
+}
+body.ios-app .word-card:hover {
+  box-shadow: 0 25px 70px rgba(7, 31, 25, 0.28), inset 0 1px rgba(255, 255, 255, 0.14);
+}
+
+/* iOS 浅色/深色背景兜底，防止转屏或回弹边缘露出白条 */
+body.ios-app {
+  background-color: #f4f4ee;
+}
+body.ios-app.dark {
+  background-color: #07110e;
+}
+
+/* iPhone 宽横屏（如 iPhone 15/16 Pro Max 932×430）下设置页左栏同样避让安全区 */
+@media (min-width: 760px) and (orientation: landscape) {
+  body.ios-app #settingsModal.settings-screen .settings-nav {
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+  body.ios-app #settingsModal.settings-screen .settings-content {
+    padding-right: max(24px, env(safe-area-inset-right));
+    padding-bottom: calc(28px + env(safe-area-inset-bottom));
+  }
+}

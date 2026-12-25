@@ -60,8 +60,14 @@ function main() {
   let sourceHtml = fs.readFileSync(path.join(RENDERER, 'index.html'), 'utf8');
   sourceHtml = sourceHtml.replace(
     'content="width=device-width, initial-scale=1.0"',
-    'content="width=device-width, initial-scale=1.0, viewport-fit=cover"'
+    'content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"'
   );
+  if (!sourceHtml.includes('name="theme-color"')) {
+    sourceHtml = sourceHtml.replace(
+      '    <meta name="color-scheme" content="light dark" />',
+      '    <meta name="color-scheme" content="light dark" />\n    <meta name="theme-color" content="#f4f4ee" />\n    <meta name="apple-mobile-web-app-capable" content="yes" />\n    <meta name="apple-mobile-web-app-status-bar-style" content="default" />\n    <meta name="format-detection" content="telephone=no, email=no, address=no" />'
+    );
+  }
   sourceHtml = sourceHtml.replace(
     '    <link rel="stylesheet" href="home-refinement.css" />',
     '    <link rel="stylesheet" href="home-refinement.css" />\n    <link rel="stylesheet" href="mobile.css" />'

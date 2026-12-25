@@ -3289,6 +3289,11 @@ function toast(message) {
 }
 
 function applyZoom() {
+  if (isMobileSettings() || ['ios', 'android'].includes(window.englishAnki?.platform)) {
+    document.documentElement.style.setProperty('--app-zoom-factor', '1');
+    window.englishAnki.setZoomFactor(1);
+    return 1;
+  }
   const userZoom = Number(state.settings.zoom);
   const desired = Number.isFinite(userZoom) && userZoom > 0
     ? userZoom
@@ -3755,8 +3760,28 @@ function bindEvents() {
   $('#oneDriveCopyCodeBtn')?.addEventListener('click', async () => {
     const code = $('#oneDriveAuthCode')?.textContent || '';
     if (!code) return;
-    try { await navigator.clipboard.writeText(code); toast('授权码已复制'); }
-    catch { toast('请手动复制授权码'); }
+    try {
+      await navigator.clipboard.writeText(code);
+      toast('授权码已复制');
+      return;
+    } catch {}
+    // iOS WKWebView 部分上下文下 Clipboard API 受限，回退到 textarea + execCommand。
+    try {
+      const area = document.createElement('textarea');
+      area.value = code;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.focus();
+      area.select();
+      area.setSelectionRange(0, code.length);
+      const ok = document.execCommand('copy');
+      area.remove();
+      toast(ok ? '授权码已复制' : '请长按授权码手动复制');
+    } catch {
+      toast('请长按授权码手动复制');
+    }
   });
   $('#oneDriveOpenUriBtn')?.addEventListener('click', () => {
     if (oneDriveAuthSession?.verificationUri) window.englishAnki.openUpdateDownload(oneDriveAuthSession.verificationUri);
@@ -3966,7 +3991,7 @@ function bindEvents() {
       applyPerformanceMode(true);
       const appliedZoom = applyZoom();
       const requestedZoom = Number(state.settings.zoom);
-      const zoomLimited = Number.isFinite(requestedZoom) && requestedZoom > appliedZoom + .01;
+      const zoomLimited = !isMobileSettings() && Number.isFinite(requestedZoom) && requestedZoom > appliedZoom + .01;
       keywordFamiliarityCache.clear();
       closeModals(true);
       renderHome();

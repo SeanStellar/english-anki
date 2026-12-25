@@ -6,8 +6,12 @@
     "backgroundColor": "#f6f7f9"
   },
   "ios": {
-    "backgroundColor": "#f6f7f9",
-    "contentInset": "never"
+    "backgroundColor": "#f4f4ee",
+    "contentInset": "never",
+    "scrollEnabled": false,
+    "zoomEnabled": false,
+    "allowsLinkPreview": false,
+    "preferredContentMode": "mobile"
   },
   "server": {
     "androidScheme": "https"
