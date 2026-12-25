@@ -71,16 +71,27 @@
 - 安装包暂未代码签名，Windows SmartScreen 提示时选择「更多信息 → 仍要运行」
 - 覆盖安装会沿用本机学习记录；升级前建议在应用内先备份
 
-### iOS 测试版（未签名 IPA）
+### iOS 版（未签名 IPA 侧载）
 
-iOS 与安卓共用同一套 Capacitor Web 层。Windows 本机不能编译 iOS，GitHub Actions 会在公开仓库的 macOS runner 上构建未签名 IPA：
+iOS 与安卓共用同一套 Capacitor Web 层与同步桥接，支持整屏设置、本地备份恢复、导出分享，以及与桌面/安卓互通的 **WebDAV（坚果云/NAS）**、**Backblaze B2**、**OneDrive（设备码授权）** 跨设备同步（同步密码与刷新令牌保存在 iOS 本机 Keychain 钥匙串中，不进入学习数据或备份文件）。
+
+- 支持 iOS 15.0 及以上 iPhone / iPad；日常竖屏、学习横屏与设置分栏自动适配，刘海/灵动岛/Home Indicator 安全区已避让。
+- 手势与键盘：设置详情或学习中可从屏幕左边缘向右滑返回；iOS 上滑切后台时会先保存并尽力上传一次最新进度（约 3.5 秒内），再次打开 App 时自动拉取云端最新进度。
+- 导出的学习记录会写入「文件」App 可见的「我的 iPhone → 英语 Anki」目录，也可直接通过系统分享发送。
+
+Windows 本机不能编译 iOS，GitHub Actions 会在公开仓库的 macOS runner 上构建未签名 IPA：
 
 1. Windows 先安装网页版 iTunes、iCloud 和 Sideloadly（不要使用 Microsoft Store 版 iTunes/iCloud）
 2. 打开仓库 **Actions → iOS Build → Run workflow**，等待任务完成
-3. 在对应 run 页面下载 **EnglishAnki-unsigned-ipa** artifact，解压得到未签名 `.ipa`
+3. 在对应 run 页面下载 **EnglishAnki-unsigned-ipa** artifact，解压得到 `English-Anki-<版本>-iOS-unsigned.ipa`
 4. 用数据线连接 iPhone 并信任电脑，在 Sideloadly 中选择该 `.ipa` 和免费 Apple ID，点击 **Start**
 5. iPhone 首次打开侧载应用时，在 **设置 → 通用 → VPN 与设备管理** 中信任开发者证书；如提示开发者模式，在 **设置 → 隐私与安全 → 开发者模式** 中开启并重启
 6. 免费账号签名有效期为 7 天，且最多同时保留 3 个侧载 App；Sideloadly 可开启自动刷新，在电脑保持运行时自动续签，也可到期手动重签
+
+**iOS 使用同步的注意点**：
+- 建议在 iOS 系统「设置 → 英语 Anki」（或系统设置搜索）确认允许使用蜂窝数据与无线局域网；若使用 Backblaze B2 等海外服务，网络不佳时可开启「自动同步」并利用启动/前台同步进度条手动跳过。
+- 在「数据同步」中配置与电脑相同的传输服务、地址/桶/前缀；首次与电脑对齐时请先在数据最新的一端点「上传本机数据」，再在另一端点「使用云端数据」。
+- 如需本机离线副本，在「设置 → 备份恢复」中定期「立即备份」。
 
 该 IPA 用于个人侧载测试，未经过 App Store 审核。正式上架 App Store 需要 Apple Developer 账号（$99/年）及额外审核准备。
 
@@ -114,7 +125,7 @@ npm run test:integration   # Electron 备份恢复集成测试
 npm run dist               # 构建 NSIS 安装程序与便携版
 ```
 
-`npm run dist` 先编译 preload，再输出 `dist/English-Anki-4.4.0-Setup.exe` 和便携版 `dist/English-Anki-4.4.0-Portable.exe`；正式发布只上传 Setup。iOS 工程位于 `ios/`，资源同步命令为 `npm run mobile:web` 后接 `npm run mobile:sync:ios`。
+`npm run dist` 先编译 preload，再输出 `dist/English-Anki-4.4.0-Setup.exe` 和便携版 `dist/English-Anki-4.4.0-Portable.exe`；正式发布只上传 Setup。iOS 工程位于 `ios/`，构建并同步到 iOS 原生工程运行 `npm run mobile:ios`（会自动执行 `npm run mobile:web`、`cap sync ios` 及 `node scripts/sync-ios-native.js` 对齐版本号和原生插件源码）。
 
 ## 数据位置
 

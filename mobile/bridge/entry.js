@@ -242,7 +242,7 @@ async function backupData() {
 }
 
 function backupLocation() {
-  return { directory: '应用内存储', custom: false };
+  return { directory: isNative() && Capacitor.getPlatform() === 'ios' ? '应用内文稿（文件 App 可见）' : '应用内存储', custom: false };
 }
 
 async function listBackups() {
@@ -305,7 +305,7 @@ const webdavSync = createSyncController({
   credentials: {
     async get(key) {
       if (isNative()) {
-        if (Capacitor.getPlatform() !== 'android') throw new Error('credential-unavailable');
+        if (!['android', 'ios'].includes(Capacitor.getPlatform())) throw new Error('credential-unavailable');
         try { return (await SyncCredentials.get({ key })).password || ''; }
         catch { throw new Error('credential-unavailable'); }
       }
@@ -313,7 +313,7 @@ const webdavSync = createSyncController({
     },
     async set(password, key) {
       if (isNative()) {
-        if (Capacitor.getPlatform() !== 'android') throw new Error('credential-unavailable');
+        if (!['android', 'ios'].includes(Capacitor.getPlatform())) throw new Error('credential-unavailable');
         try { await SyncCredentials.set({ password, key }); }
         catch { throw new Error('credential-unavailable'); }
       } else { sessionCredentialKey = key; sessionPassword = password; }
@@ -329,13 +329,14 @@ const webdavSync = createSyncController({
   clearSession: async () => { await deleteKv('study-session'); },
   checksumFor, isLearningData,
   request: request => isNative() ? createCapacitorRequest(CapacitorHttp)(request) : createFetchRequest()(request),
-  credentialStorage: isNative() ? 'android-keystore' : 'session-only',
+  credentialStorage: isNative() ? (Capacitor.getPlatform() === 'ios' ? 'ios-keychain' : 'android-keystore') : 'session-only',
   onProgress: payload => {
+    if (payload?.context === 'background') return;
     window.dispatchEvent(new CustomEvent('english-anki:sync-progress', { detail: payload }));
   }
 });
 
-// 生命周期自动拉取必须由 UI 提供可等待的保存和应用回调；未注册时只安全推送。
+// 生命周期同步由 UI 提供可等待的刷盘和应用回调；未注册时跳过，避免未保存内存与存储不一致。
 let syncLifecycle = null;
 let lifecycleBusy = false;
 function registerSyncLifecycle(handlers) {
@@ -343,8 +344,8 @@ function registerSyncLifecycle(handlers) {
   syncLifecycle = handlers;
   return () => { if (syncLifecycle === handlers) syncLifecycle = null; };
 }
-async function runLifecycleSync(allowPull) {
-  if (lifecycleBusy || document.visibilityState === 'hidden' || document.querySelector('.modal-backdrop.open')) return;
+async function runLifecycleSync(allowPull, { force = false } = {}) {
+  if (lifecycleBusy || (!force && (document.visibilityState === 'hidden' || document.querySelector('.modal-backdrop.open')))) return;
   lifecycleBusy = true;
   try {
     const handlers = syncLifecycle;
@@ -355,13 +356,35 @@ async function runLifecycleSync(allowPull) {
     window.dispatchEvent(new CustomEvent('english-anki:sync-status', { detail: result }));
   } catch {} finally { lifecycleBusy = false; }
 }
+let backgroundPushPromise = null;
+async function flushBeforeBackground() {
+  if (backgroundPushPromise) return backgroundPushPromise;
+  const task = (async () => {
+    const handlers = syncLifecycle;
+    if (!handlers) return;
+    try {
+      if (await handlers.flush() === false) return;
+      // iOS 切后台/多任务关闭时，给安全推送一个有上限的窗口期，失败不阻塞系统挂起。
+      await Promise.race([
+        webdavSync.autoSync(false, { context: 'background' }),
+        new Promise(resolve => setTimeout(resolve, 3500))
+      ]);
+    } catch {}
+  })();
+  backgroundPushPromise = task.finally(() => { backgroundPushPromise = null; });
+  return backgroundPushPromise;
+}
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'hidden') void runLifecycleSync(true);
 });
 setInterval(() => { void runLifecycleSync(false); }, 5 * 60 * 1000);
 if (isNative()) {
   const App = registerPlugin('App');
-  App.addListener('appStateChange', ({ isActive }) => { if (isActive) void runLifecycleSync(true); }).catch(() => {});
+  App.addListener('appStateChange', ({ isActive }) => {
+    if (isActive) void runLifecycleSync(true, { force: true });
+    else void flushBeforeBackground();
+  }).catch(() => {});
+  App.addListener('pause', () => { void flushBeforeBackground(); }).catch(() => {});
 }
 
 function downloadJson(data) {
@@ -569,6 +592,7 @@ window.englishAnki = {
   schedule: fsrsApi.schedule,
   createCard: fsrsApi.createCard,
   onBeforeClose,
+  flushBeforeBackground,
   confirmClose: () => {},
   cancelClose: () => {},
   window: { minimize() {}, maximize() {}, close() {} }

@@ -21,7 +21,9 @@
     "mobile:serve": "node scripts/mobile-serve.js",
     "mobile:test": "node scripts/mobile-flow.js",
     "mobile:sync": "cap sync android",
-    "mobile:sync:ios": "cap sync ios",
+    "mobile:sync:ios": "cap sync ios && node scripts/sync-ios-native.js",
+    "mobile:ios": "npm run mobile:web && npm run mobile:sync:ios",
+    "ios:test": "node scripts/ios-flow.js",
     "mobile:open": "cap open android",
     "prepack": "npm run build:preload",
     "predist": "npm run build:preload"
