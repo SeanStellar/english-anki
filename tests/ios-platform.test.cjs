@@ -151,7 +151,7 @@ test('iOS 文件位置说明、Xcode 工程配置与插件注册完整一致', (
 
   assert.match(pbx, new RegExp(`MARKETING_VERSION = ${pkgVersion};`));
   assert.equal(pbx.includes('MARKETING_VERSION = 4.4.0;'), false);
-  for (const file of ['MainViewController.swift', 'SyncCredentialsPlugin.swift']) {
+  for (const file of ['MainViewController.swift', 'SyncCredentialsPlugin.swift', 'HapticsPlugin.swift']) {
     assert.ok(fs.existsSync(path.join(ROOT, 'ios/App/App', file)), `${file} 必须存在`);
     assert.ok(pbx.includes(`${file} in Sources`), `${file} 必须加入 Xcode Sources 构建阶段`);
   }
@@ -160,6 +160,11 @@ test('iOS 文件位置说明、Xcode 工程配置与插件注册完整一致', (
 
   const vc = fs.readFileSync(path.join(ROOT, 'ios/App/App/MainViewController.swift'), 'utf8');
   assert.match(vc, /bridge\?\.registerPluginInstance\(SyncCredentialsPlugin\(\)\)/);
+  assert.match(vc, /bridge\?\.registerPluginInstance\(HapticsPlugin\(\)\)/);
+  const hapticsPlugin = fs.readFileSync(path.join(ROOT, 'ios/App/App/HapticsPlugin.swift'), 'utf8');
+  assert.match(hapticsPlugin, /UISelectionFeedbackGenerator/);
+  assert.match(hapticsPlugin, /UIImpactFeedbackGenerator/);
+  assert.match(hapticsPlugin, /UINotificationFeedbackGenerator/);
   const sceneDelegate = fs.readFileSync(path.join(ROOT, 'ios/App/App/SceneDelegate.swift'), 'utf8');
   assert.match(sceneDelegate, /rootViewController = MainViewController\(\)/);
   assert.doesNotMatch(sceneDelegate, /rootViewController = CAPBridgeViewController\(\)/);
@@ -205,6 +210,18 @@ test('iOS 文件位置说明、Xcode 工程配置与插件注册完整一致', (
   assert.match(mobileCss, /touch-action:\s*manipulation/);
   assert.match(mobileCss, /--vvh/);
   assert.match(mobileCss, /body\.mobile-app\.keyboard-open/);
+  assert.match(mobileCss, /\.ios-tab-pill/);
+  assert.match(mobileCss, /backdrop-filter:\s*blur\(24px\)\s*saturate\(180%\)/);
+  assert.match(mobileCss, /\.ios-swipe-hint/);
+  assert.match(mobileCss, /\.ios-sheet-grabber/);
+  assert.match(mobileCss, /\.ios-seg-pill/);
+  assert.match(mobileCss, /prefers-reduced-transparency:\s*reduce/);
+  assert.match(mobileCss, /data-performance-profile="smooth"/);
+  assert.match(mobileEnhance, /AnkiHaptics/);
+  assert.match(mobileEnhance, /initLiquidTabBar/);
+  assert.match(mobileEnhance, /initStudyCardSwipe/);
+  assert.match(mobileEnhance, /initBottomSheets/);
+  assert.match(mobileEnhance, /initSegmentedControls/);
 
   const indexHtml = fs.readFileSync(path.join(ROOT, 'renderer/index.html'), 'utf8');
   for (const id of ['cloudSyncEndpointInput', 'cloudSyncUsernameInput', 'b2BucketIdInput', 'b2KeyIdInput', 'b2PrefixInput', 'oneDriveClientIdInput', 'oneDrivePrefixInput']) {

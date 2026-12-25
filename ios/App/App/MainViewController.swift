@@ -44,6 +44,7 @@ class MainViewController: CAPBridgeViewController {
     override func capacitorDidLoad() {
         super.capacitorDidLoad()
         bridge?.registerPluginInstance(SyncCredentialsPlugin())
+        bridge?.registerPluginInstance(HapticsPlugin())
         configureWebViewForIOS()
     }
 

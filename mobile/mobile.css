@@ -1305,3 +1305,351 @@ body.ios-app.dark {
     padding-bottom: calc(28px + env(safe-area-inset-bottom));
   }
 }
+
+/* =====================================================================
+   iOS 专属 P0-P2 操作手感与液态玻璃优化（仅 body.ios-app 生效，不影响桌面/安卓）
+   ===================================================================== */
+:root {
+  --ios-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ios-glass-bg: linear-gradient(145deg, rgba(255, 255, 255, 0.66), rgba(244, 248, 245, 0.48));
+  --ios-glass-border: rgba(255, 255, 255, 0.72);
+  --ios-glass-shadow: 0 14px 36px rgba(15, 42, 34, 0.14), 0 2px 8px rgba(15, 42, 34, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 -1px 0 rgba(16, 48, 38, 0.06);
+  --ios-pill-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(220, 241, 230, 0.78));
+  --ios-pill-shadow: 0 6px 18px rgba(18, 80, 60, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 -1px 0 rgba(29, 167, 121, 0.12);
+}
+
+body.ios-app.dark {
+  --ios-glass-bg: linear-gradient(145deg, rgba(24, 42, 36, 0.68), rgba(10, 22, 18, 0.56));
+  --ios-glass-border: rgba(210, 255, 236, 0.18);
+  --ios-glass-shadow: 0 18px 42px rgba(0, 0, 0, 0.44), 0 2px 10px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(220, 255, 240, 0.2), inset 0 -1px 0 rgba(0, 0, 0, 0.35);
+  --ios-pill-bg: linear-gradient(160deg, rgba(67, 208, 157, 0.28), rgba(22, 54, 43, 0.88));
+  --ios-pill-shadow: 0 6px 20px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(200, 255, 232, 0.26), inset 0 -1px 0 rgba(67, 208, 157, 0.18);
+}
+
+/* P0.1 & P0.2 · 悬浮「液态玻璃」底栏 + 滑动水滴胶囊 + 镜面高光 */
+body.ios-app .sidebar .ios-tab-pill {
+  display: none;
+}
+@media (max-width: 760px), (max-height: 520px) and (min-width: 480px) {
+  body.ios-app .sidebar .ios-tab-pill {
+    display: block;
+  }
+  body.ios-app .sidebar {
+    left: max(14px, env(safe-area-inset-left));
+    right: max(14px, env(safe-area-inset-right));
+    bottom: max(10px, env(safe-area-inset-bottom));
+    padding: 5px;
+    border: 1px solid var(--ios-glass-border);
+    border-radius: 30px;
+    background:
+      radial-gradient(140px 80px at var(--tab-gx, 50%) 0%, rgba(255, 255, 255, 0.42), transparent 70%),
+      var(--ios-glass-bg);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    backdrop-filter: blur(24px) saturate(180%);
+    box-shadow: var(--ios-glass-shadow);
+    overflow: hidden;
+    isolation: isolate;
+    transition: transform 0.28s var(--ios-spring), box-shadow 0.28s var(--ios-spring);
+  }
+  body.ios-app.dark .sidebar {
+    background:
+      radial-gradient(140px 80px at var(--tab-gx, 50%) 0%, rgba(120, 240, 198, 0.18), transparent 70%),
+      var(--ios-glass-bg);
+  }
+  body.ios-app .sidebar.is-scrubbing {
+    transform: scale(1.018) translateY(-2px);
+    box-shadow: 0 20px 46px rgba(15, 42, 34, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  }
+  body.ios-app .sidebar .nav-list {
+    position: relative;
+    z-index: 2;
+    gap: 0;
+  }
+  body.ios-app .sidebar .nav-item {
+    position: relative;
+    z-index: 2;
+    background: transparent !important;
+    border-radius: 24px;
+    transition: color 0.2s ease, transform 0.22s var(--ios-spring);
+  }
+  body.ios-app .sidebar .nav-item.active,
+  body.ios-app .sidebar .nav-item.is-scrub-target {
+    color: var(--deep);
+    background: transparent !important;
+  }
+  body.ios-app .sidebar .nav-item.is-scrub-target {
+    transform: scale(1.08) translateY(-1px);
+  }
+  body.ios-app .sidebar .nav-item.quiet {
+    flex: 0 0 60px;
+    border-left: 0;
+    border-radius: 24px;
+  }
+  body.ios-app .sidebar .nav-item.quiet::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 22%;
+    bottom: 22%;
+    width: 1px;
+    background: var(--line);
+    opacity: 0.7;
+  }
+  body.ios-app .sidebar .ios-tab-pill {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 1;
+    border-radius: 24px;
+    pointer-events: none;
+    background: var(--ios-pill-bg);
+    box-shadow: var(--ios-pill-shadow);
+    border: 1px solid rgba(255, 255, 255, 0.65);
+    transform: translate3d(0, 0, 0);
+    transition:
+      transform 0.42s var(--ios-spring),
+      width 0.36s var(--ios-spring),
+      height 0.36s var(--ios-spring),
+      opacity 0.2s ease;
+    will-change: transform, width;
+  }
+  body.ios-app.dark .sidebar .ios-tab-pill {
+    border-color: rgba(160, 245, 214, 0.24);
+  }
+  body.ios-app .sidebar.is-scrubbing .ios-tab-pill {
+    transition: transform 0.09s linear, width 0.14s ease, height 0.14s ease;
+    filter: brightness(1.04);
+  }
+  body.ios-app .sidebar.is-scrubbing .ios-tab-pill::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: radial-gradient(circle at 50% 25%, rgba(255, 255, 255, 0.55), transparent 65%);
+  }
+  body.ios-app .main-content {
+    padding-bottom: calc(96px + env(safe-area-inset-bottom));
+  }
+  body.ios-app .toast {
+    bottom: calc(88px + env(safe-area-inset-bottom));
+  }
+  body.ios-app.study-mode .toast {
+    bottom: calc(18px + env(safe-area-inset-bottom));
+  }
+}
+
+/* 顶部浮栏与同步进度卡：轻量液态玻璃 */
+body.ios-app .topbar {
+  background: var(--ios-glass-bg);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  backdrop-filter: blur(22px) saturate(175%);
+  border-bottom: 1px solid var(--ios-glass-border);
+  box-shadow: 0 4px 18px rgba(15, 42, 34, 0.06), inset 0 -1px 0 rgba(255, 255, 255, 0.45);
+}
+body.ios-app .sync-progress-card {
+  background: var(--ios-glass-bg);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--ios-glass-border);
+  border-radius: 22px;
+  box-shadow: var(--ios-glass-shadow);
+}
+
+/* P1.1 · 学习卡片跟手滑动评分 + 边缘氛围光 + 单手热区放大 */
+body.ios-app #wordCard {
+  position: relative;
+  overflow: hidden;
+  --swipe-x: 0px;
+  --swipe-progress-left: 0;
+  --swipe-progress-right: 0;
+  will-change: transform;
+}
+body.ios-app #wordCard.ios-swipe-returning {
+  transition: transform 0.36s var(--ios-spring), box-shadow 0.3s ease !important;
+}
+body.ios-app #wordCard.ios-swipe-nudge {
+  animation: iosCardNudge 0.32s ease;
+}
+@keyframes iosCardNudge {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  30% { transform: translate3d(-10px, 0, 0) rotate(-1deg); }
+  65% { transform: translate3d(8px, 0, 0) rotate(0.8deg); }
+}
+body.ios-app #wordCard::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 12;
+  background:
+    radial-gradient(circle at 0% 50%, rgba(214, 94, 85, calc(var(--swipe-progress-left) * 0.46)), transparent 58%),
+    radial-gradient(circle at 100% 50%, rgba(29, 167, 121, calc(var(--swipe-progress-right) * 0.46)), transparent 58%);
+  transition: opacity 0.15s ease;
+}
+body.ios-app .ios-swipe-hint {
+  position: absolute;
+  top: 50%;
+  z-index: 15;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  pointer-events: none;
+  opacity: 0;
+  color: #fff;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  transform: translateY(-50%) scale(0.88);
+  transition: opacity 0.12s ease, transform 0.14s ease;
+}
+body.ios-app .ios-swipe-hint.left {
+  left: 16px;
+  background: rgba(214, 94, 85, 0.88);
+  box-shadow: 0 8px 22px rgba(214, 94, 85, 0.35);
+}
+body.ios-app .ios-swipe-hint.right {
+  right: 16px;
+  background: rgba(29, 167, 121, 0.88);
+  box-shadow: 0 8px 22px rgba(29, 167, 121, 0.35);
+}
+body.ios-app.study-mode #speakBtn,
+body.ios-app.study-mode #undoRatingBtn,
+body.ios-app.study-mode #cardToolsBtn,
+body.ios-app.study-mode #exitStudyBtn {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+/* P1.2 · 页面切换轻量位移 + 淡入弹性过渡 */
+body.ios-app .view.active {
+  animation: iosViewEnter 0.32s var(--ios-spring);
+}
+@keyframes iosViewEnter {
+  from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.992); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+/* P1.2 · 普通弹窗改造为 iOS Bottom Sheet 底部抽屉（不含整屏设置页） */
+body.ios-app .modal-backdrop:not(.settings-screen) {
+  align-items: flex-end;
+  justify-items: center;
+  padding: env(safe-area-inset-top) 0 0 !important;
+  background: rgba(3, 12, 9, calc(0.42 * var(--sheet-dim, 1)));
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+body.ios-app .modal-backdrop:not(.settings-screen) > .modal {
+  width: 100%;
+  max-width: 560px;
+  max-height: calc(var(--vvh, 100dvh) - max(24px, env(safe-area-inset-top)));
+  padding: 8px 20px calc(22px + env(safe-area-inset-bottom));
+  border-bottom: 0;
+  border-radius: 26px 26px 0 0;
+  box-shadow: 0 -16px 48px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  animation: iosSheetIn 0.36s var(--ios-spring);
+  will-change: transform;
+}
+body.ios-app .modal-backdrop:not(.settings-screen) > .modal.ios-sheet-dragging {
+  animation: none;
+  transition: none !important;
+}
+body.ios-app .modal-backdrop:not(.settings-screen) > .modal.ios-sheet-returning {
+  transition: transform 0.3s var(--ios-spring) !important;
+}
+@keyframes iosSheetIn {
+  from { transform: translate3d(0, 100%, 0); }
+  to { transform: translate3d(0, 0, 0); }
+}
+body.ios-app .ios-sheet-grabber {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 22px;
+  margin: -2px -20px 6px;
+  cursor: grab;
+  touch-action: none;
+}
+body.ios-app .ios-sheet-grabber > i {
+  display: block;
+  width: 38px;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 42%, transparent);
+}
+
+/* P1.2 · 分段控件滑动胶囊（#libraryFilters / #issueFilters） */
+body.ios-app .filter-tabs {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  padding: 3px;
+  background: color-mix(in srgb, var(--soft) 85%, transparent);
+  border: 1px solid var(--line);
+}
+body.ios-app .filter-tabs button {
+  position: relative;
+  z-index: 2;
+  min-height: 36px;
+  border-radius: 13px;
+  background: transparent !important;
+  transition: color 0.2s ease, transform 0.2s var(--ios-spring);
+}
+body.ios-app .filter-tabs .ios-seg-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  border-radius: 13px;
+  pointer-events: none;
+  background: var(--solid);
+  box-shadow: 0 3px 10px rgba(15, 42, 34, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  transition: transform 0.34s var(--ios-spring), width 0.3s var(--ios-spring), height 0.3s var(--ios-spring);
+}
+body.ios-app.dark .filter-tabs .ios-seg-pill {
+  background: color-mix(in srgb, var(--green) 24%, var(--soft));
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(200, 255, 232, 0.2);
+}
+
+/* P2.1 · 统一按压果冻弹性反馈 */
+body.ios-app :is(.rating-button, .primary-button, .secondary-button, .deck-card, .study-choice, .nav-item, .icon-button) {
+  transition: transform 0.24s var(--ios-spring), box-shadow 0.24s var(--ios-spring), background-color 0.2s ease, color 0.2s ease;
+}
+body.ios-app :is(.rating-button, .primary-button, .secondary-button, .deck-card, .study-choice, .icon-button):active {
+  transform: scale(0.955);
+}
+
+/* P2.2 · 低性能模式（流畅优先）/ 减少动态效果 / 降低透明度 自动降级 */
+body.ios-app[data-performance-profile="smooth"] .sidebar,
+body.ios-app[data-performance-profile="smooth"] .topbar,
+body.ios-app[data-performance-profile="smooth"] .sync-progress-card {
+  -webkit-backdrop-filter: blur(10px) saturate(125%);
+  backdrop-filter: blur(10px) saturate(125%);
+}
+body.ios-app[data-performance-profile="smooth"] .ios-tab-pill {
+  transition: transform 0.22s ease, width 0.2s ease;
+}
+@media (prefers-reduced-transparency: reduce) {
+  body.ios-app .sidebar,
+  body.ios-app .topbar,
+  body.ios-app .sync-progress-card {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    background: var(--solid) !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  body.ios-app .view.active,
+  body.ios-app .modal-backdrop:not(.settings-screen) > .modal,
+  body.ios-app #wordCard.ios-swipe-nudge {
+    animation: none !important;
+  }
+  body.ios-app .sidebar,
+  body.ios-app .sidebar .ios-tab-pill,
+  body.ios-app .filter-tabs .ios-seg-pill,
+  body.ios-app #wordCard.ios-swipe-returning,
+  body.ios-app .modal-backdrop:not(.settings-screen) > .modal.ios-sheet-returning {
+    transition: none !important;
+  }
+}

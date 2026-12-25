@@ -6,7 +6,7 @@ const { version } = require('../package.json');
 
 const ROOT = path.resolve(__dirname, '..');
 const PBXPROJ = path.join(ROOT, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
-const NATIVE_FILES = ['MainViewController.swift', 'SyncCredentialsPlugin.swift'];
+const NATIVE_FILES = ['MainViewController.swift', 'SyncCredentialsPlugin.swift', 'HapticsPlugin.swift'];
 
 // 固定 UUID（24 位十六进制），确保多次执行幂等。
 const IDS = {
@@ -17,6 +17,10 @@ const IDS = {
   SyncCredentialsPlugin: {
     fileRef: 'A1B2C3D40100000000000002',
     buildFile: 'A1B2C3D40200000000000002'
+  },
+  HapticsPlugin: {
+    fileRef: 'A1B2C3D40100000000000003',
+    buildFile: 'A1B2C3D40200000000000003'
   }
 };
 

@@ -68,9 +68,11 @@ async function main() {
         { name: 'CapacitorHttp', methods: [{ name: 'request', rtype: 'promise' }, { name: 'get', rtype: 'promise' }] },
         { name: 'ScreenOrientation', methods: [{ name: 'lock', rtype: 'promise' }, { name: 'unlock', rtype: 'promise' }] },
         { name: 'TextToSpeech', methods: [{ name: 'speak', rtype: 'promise' }] },
-        { name: 'SystemBars', methods: [{ name: 'setStyle', rtype: 'promise' }] }
+        { name: 'SystemBars', methods: [{ name: 'setStyle', rtype: 'promise' }] },
+        { name: 'AnkiHaptics', methods: [{ name: 'selection', rtype: 'promise' }, { name: 'impact', rtype: 'promise' }, { name: 'notification', rtype: 'promise' }] }
       ];
       window.__iosMock.systemBarStyles = [];
+      window.__iosMock.haptics = [];
       window.Capacitor = {
         PluginHeaders: headers,
         Plugins: {},
@@ -78,6 +80,10 @@ async function main() {
           if (pluginName === 'SyncCredentials') {
             if (method === 'set') { secrets.set(options.key, options.password); return {}; }
             if (method === 'get') return { password: secrets.get(options.key) || '' };
+          }
+          if (pluginName === 'AnkiHaptics') {
+            window.__iosMock.haptics.push({ method, options });
+            return {};
           }
           if (pluginName === 'SystemBars' && method === 'setStyle') {
             window.__iosMock.systemBarStyles.push(options.style);
@@ -181,6 +187,89 @@ async function main() {
     });
     assert.deepEqual(prevented, { dbl: true, gest: true });
     console.log('PASS iOS 双击与捏合手势事件拦截生效');
+
+    // 先验证 iPad 宽屏下 .ios-tab-pill 保持隐藏不泄漏
+    await page.setViewportSize({ width: 1194, height: 834 });
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.ios-tab-pill')).display), 'none');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(150);
+
+    // 关闭设置页回到首页，验收悬浮液态玻璃底栏、按住滑动切页与触觉反馈
+    await page.locator('#settingsBackBtn').click();
+    await page.locator('#settingsModal.open').waitFor({ state: 'hidden' });
+    await page.waitForTimeout(250);
+    const pillCheck = await page.evaluate(() => {
+      const sidebar = document.querySelector('.sidebar');
+      const pill = sidebar?.querySelector('.ios-tab-pill');
+      const style = sidebar ? getComputedStyle(sidebar) : null;
+      return {
+        hasPill: !!pill,
+        pillDisplay: pill ? getComputedStyle(pill).display : '',
+        pillWidth: pill ? pill.getBoundingClientRect().width : 0,
+        radius: style ? parseFloat(style.borderRadius) : 0
+      };
+    });
+    assert.equal(pillCheck.hasPill, true);
+    assert.equal(pillCheck.pillDisplay, 'block');
+    assert.ok(pillCheck.pillWidth > 30, `水滴胶囊宽度异常: ${JSON.stringify(pillCheck)}`);
+    assert.ok(pillCheck.radius >= 24, `底栏应为大圆角悬浮胶囊: ${JSON.stringify(pillCheck)}`);
+    await page.screenshot({ path: path.join(output, 'ios-liquid-tabbar.png') });
+
+    // 模拟手指按住底栏从「今日」滑到「词库」并松手
+    const points = await page.evaluate(() => {
+      const home = document.querySelector('.nav-item[data-route="home"]').getBoundingClientRect();
+      const lib = document.querySelector('.nav-item[data-route="library"]').getBoundingClientRect();
+      return { x1: home.left + home.width / 2, y1: home.top + home.height / 2, x2: lib.left + lib.width / 2, y2: lib.top + lib.height / 2 };
+    });
+    await page.evaluate(({ x1, y1, x2, y2 }) => {
+      const sidebar = document.querySelector('.sidebar');
+      const mkTouch = (x, y) => ({ identifier: 7, pageX: x, pageY: y, clientX: x, clientY: y, screenX: x, screenY: y, target: sidebar });
+      const fire = (type, x, y) => {
+        const t = mkTouch(x, y);
+        const ev = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : [t] });
+        Object.defineProperty(ev, 'changedTouches', { value: [t] });
+        sidebar.dispatchEvent(ev);
+      };
+      fire('touchstart', x1, y1);
+      fire('touchmove', (x1 + x2) / 2, y1);
+      fire('touchmove', x2, y2);
+      fire('touchend', x2, y2);
+    }, points);
+    await page.waitForTimeout(200);
+    assert.equal(await page.evaluate(() => document.querySelector('#libraryView').classList.contains('active')), true, '底栏滑动松手应切到词库页');
+    const hapticsCount = await page.evaluate(() => window.__iosMock.haptics.length);
+    assert.ok(hapticsCount >= 2, `底栏滑动与切页应触发原生触觉反馈: ${hapticsCount}`);
+    // 校验词库筛选条 Segmented Control 胶囊
+    const segWidth = await page.evaluate(() => document.querySelector('#libraryFilters .ios-seg-pill')?.getBoundingClientRect().width || 0);
+    assert.ok(segWidth > 20, '词库分段控件滑动胶囊应已渲染');
+    console.log(`PASS iOS 悬浮液态玻璃底栏滑动切页（触觉触发 ${hapticsCount} 次）与分段控件胶囊`);
+
+    // 验收普通弹窗 Bottom Sheet 顶部横条下拉关闭
+    await page.locator('#newDeckBtn').click();
+    await page.locator('#newDeckModal.open').waitFor();
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: path.join(output, 'ios-bottom-sheet.png') });
+    await page.evaluate(() => {
+      const grabber = document.querySelector('#newDeckModal .ios-sheet-grabber');
+      const fire = (type, y) => {
+        const t = { identifier: 9, pageX: 195, pageY: y, clientX: 195, clientY: y, screenX: 195, screenY: y, target: grabber };
+        const ev = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : [t] });
+        Object.defineProperty(ev, 'changedTouches', { value: [t] });
+        grabber.dispatchEvent(ev);
+      };
+      fire('touchstart', 400);
+      fire('touchmove', 520);
+      fire('touchend', 520);
+    });
+    await page.locator('#newDeckModal.open').waitFor({ state: 'hidden' });
+    console.log('PASS iOS Bottom Sheet 抽屉下拉关闭手势生效');
+
+    // 重新打开设置页继续后面的 Keychain 与边缘滑动返回测试
+    await page.locator('#settingsBtn').click();
+    await page.locator('#settingsModal.open').waitFor();
+    await page.waitForFunction(() => !document.querySelector('#saveSettingsBtn').disabled);
 
     // 进入数据同步，配置 B2
     await page.locator('[data-settings-category="sync"]').click();
